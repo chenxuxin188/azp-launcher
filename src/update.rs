@@ -64,7 +64,7 @@ pub const APPLY_CMD: &str = "apply-update";
 const NOT_THE_RELEASE: u32 = 2;
 const NO_ANSWER: u32 = 3;
 /// Says no more of who asks than which program it is.
-const USER_AGENT: &str = concat!("azp-launcher/", env!("CARGO_PKG_VERSION"));
+pub const USER_AGENT: &str = concat!("azp-launcher/", env!("CARGO_PKG_VERSION"));
 
 #[derive(Clone, Debug)]
 pub struct Release {

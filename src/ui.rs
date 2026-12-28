@@ -618,12 +618,9 @@ impl Window {
             ui.painter().rect_filled(warn, 8, Color32::from_rgb(55, 45, 40));
             let title = if self.wrong_folder { tr("所选文件夹中没有官方启动器，请重新选择").into() } else { t!("未找到{}的官方启动器", before.region.name()) };
             label(ui, at(warn, 12.0, 7.0, 440.0, 22.0), &title, 14.0, WARNING);
-            let what = if before.region.site_game().is_some() { tr("回到主界面可以自动下载它的组件，也可以自己安装。") } else { tr("查询和下载游戏都要用到它，安装后无需打开。") };
-            label(ui, at(warn, 12.0, 30.0, 440.0, 22.0), what, 13.0, TEXT);
-            if let Some(home) = before.region.home() {
-                if button(ui, at(warn, 460.0, 14.0, 100.0, 34.0), tr("前往官网"), Tone::Secondary, true).clicked() {
-                    crate::game::open(home);
-                }
+            label(ui, at(warn, 12.0, 30.0, 440.0, 22.0), tr("回到主界面可以自动下载它的组件，也可以自己安装。"), 13.0, TEXT);
+            if button(ui, at(warn, 460.0, 14.0, 100.0, 34.0), tr("前往官网"), Tone::Secondary, true).clicked() {
+                crate::game::open(before.region.home());
             }
             if button(ui, at(warn, 568.0, 14.0, 116.0, 34.0), tr("选择安装目录"), Tone::Secondary, !busy).clicked() {
                 if let Some(chosen) = shell::pick_folder(self.hwnd) {

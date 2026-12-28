@@ -97,10 +97,11 @@ fn only_what_the_signature_speaks_for_is_looked_at() {
 fn an_unsigned_installer_is_refused() {
     // This test itself: a program, and signed by nobody.
     let me = std::env::current_exe().unwrap();
-    assert!(unpack(Region::Cn, &me, "1.0.0.0").is_err());
+    let from = Installer { version: None, host: String::new(), remote: String::new(), size: 1 };
+    assert!(unpack(Region::Cn, &me, &from).is_err());
     // Signed, but by somebody else.
     let other = Path::new(&std::env::var("SystemRoot").unwrap()).join("System32\\ntdll.dll");
-    let why = unpack(Region::Cn, &other, "1.0.0.0").unwrap_err().to_string();
+    let why = unpack(Region::Cn, &other, &from).unwrap_err().to_string();
     assert!(why.contains("Microsoft Corporation"), "{}", why);
 }
 
@@ -108,11 +109,38 @@ fn an_unsigned_installer_is_refused() {
 fn an_address_gives_server_path_and_version() {
     let url = "https://syncstation.example.com/azurpromilia/launcher/c000/2026_x/AzurPromilia_manjuu_installer_1.0.2.2_35_SC000_202611242140.exe";
     let (host, remote, version) = take_apart(url).unwrap();
-    assert_eq!((host.as_str(), version.as_str()), ("https://syncstation.example.com/", "1.0.2.2"));
+    assert_eq!((host.as_str(), version.as_deref()), ("https://syncstation.example.com/", Some("1.0.2.2")));
     assert_eq!(host + &remote, url);
     assert_eq!(version_in("AzurPromilia_setup_1.0.10.2_TC.exe"), Some("1.0.10.2"));
     assert_eq!(version_in("AzurPromilia_setup_1.0.10.2.exe"), Some("1.0.10.2"));
-    for bad in ["", "http://plain.example.com/a_1.0.2.2.exe", "https://example.com/setup.exe", "https://example.com/a_1.0.2.exe", "https://example.com/a_1.0..2.exe"] {
+    for unnamed in ["https://pkg.example.com/games/lsxylyPCb_bilibili_20261126_095403fe12c6.exe", "https://example.com/a_1.0.2.exe", "https://example.com/a_1.0..2.exe"] {
+        assert_eq!(take_apart(unnamed).unwrap().2, None, "{}", unnamed);
+    }
+    for bad in ["", "http://plain.example.com/a_1.0.2.2.exe", "https://example.com/", "https://example.com/a_1.0.2.2.apk"] {
         assert!(take_apart(bad).is_none(), "{}", bad);
     }
+}
+
+#[test]
+fn both_websites_are_understood() {
+    for said in [r#"{"nativeLauncherDownloadUrl":"u","x":1}"#, r#"{"pc_download_link":"u","related_mobile_game":{"pc_download_link":""}}"#] {
+        assert_eq!(serde_json::from_str::<Downloads>(said).unwrap().url, "u");
+    }
+}
+
+#[test]
+fn newer_parts_are_told_by_version_or_else_by_address() {
+    let offer = |version: Option<&str>| Installer { version: version.map(Into::into), host: String::new(), remote: "games/b.exe".into(), size: 1 };
+    assert!(offer(Some("1.0.10.0")).is_news("1.0.9.0", None));
+    assert!(!offer(Some("1.0.9.0")).is_news("1.0.9.0", Some("games/a.exe")) && !offer(Some("1.0.8.0")).is_news("1.0.9.0", None));
+    assert!(offer(None).is_news("1.0.9.0", None) && offer(None).is_news("1.0.9.0", Some("games/a.exe")));
+    assert!(!offer(None).is_news("1.0.9.0", Some("games/b.exe")));
+}
+
+#[test]
+fn a_program_says_its_version() {
+    // This test itself, which has the launcher's.
+    let numbers = env!("CARGO_PKG_VERSION").split('-').next().unwrap();
+    assert_eq!(version_of(&std::env::current_exe().unwrap()), Some(format!("{}.0", numbers)));
+    assert_eq!(version_of(Path::new("Cargo.toml")), None);
 }

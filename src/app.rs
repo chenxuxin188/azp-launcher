@@ -224,7 +224,7 @@ impl Shared {
             async move { tokio::task::spawn_blocking(move || me.api()).await? }
         };
         let missing = match find().await {
-            Err(e) if e.downcast_ref::<Missing>().is_some_and(|m| m.0.site_game().is_some()) => e,
+            Err(e) if e.is::<Missing>() => e,
             found => return found.map(Some),
         };
         let region = missing.downcast_ref::<Missing>().unwrap().0;

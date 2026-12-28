@@ -165,8 +165,11 @@ fn choose(edges: &[Arc<Edge>], mine: Option<&Arc<Edge>>, lot: u64) -> Arc<Edge> 
     if look_around || speed(a) >= speed(b) { a.clone() } else { b.clone() }
 }
 
-fn client() -> reqwest::ClientBuilder {
-    crate::trust::with_windows(reqwest::Client::builder())
+fn client(host: &str) -> reqwest::ClientBuilder {
+    let builder = crate::trust::with_windows(reqwest::Client::builder());
+    // Bilibili's servers turn away whoever gives no name.
+    let builder = if host.ends_with(".biligame.com") { builder.user_agent(crate::update::USER_AGENT) } else { builder };
+    builder
         // Many separate connections carry more than one that is shared.
         .http1_only()
         .tcp_nodelay(true)
@@ -184,12 +187,12 @@ async fn edges(hosts: &[String]) -> Result<Vec<Arc<Edge>>> {
         let all: Vec<SocketAddr> = looked.ok().and_then(|r| r.ok()).map(|a| a.collect()).unwrap_or_default();
         let v4: HashSet<SocketAddr> = all.iter().copied().filter(|a| a.is_ipv4()).collect();
         for addr in v4.into_iter().take(12) {
-            found.push(Arc::new(Edge::new(base, addr.ip().to_string(), client().resolve(host, addr).build()?)));
+            found.push(Arc::new(Edge::new(base, addr.ip().to_string(), client(host).resolve(host, addr).build()?)));
         }
         if !all.iter().any(|a| a.is_ipv4()) {
             // No address to pick from (IPv6 only, a proxy, no answer yet):
             // left to the HTTP client to find.
-            found.push(Arc::new(Edge::new(base, host.to_string(), client().build()?)));
+            found.push(Arc::new(Edge::new(base, host.to_string(), client(host).build()?)));
         }
     }
     if found.is_empty() {

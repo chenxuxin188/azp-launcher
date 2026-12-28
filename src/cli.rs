@@ -60,9 +60,9 @@ async fn official(region: Region, chosen: Option<&Path>, limit_mb: u32) -> Resul
             };
             if newer { Official::find(region, chosen) } else { Ok(found) }
         }
-        Err(e) if e.is::<Missing>() && region.site_game().is_some() => {
+        Err(e) if e.is::<Missing>() => {
             let found = parts::look(region).await?;
-            println!("没有安装官方启动器，正在下载它的组件（{}）", found.version);
+            println!("没有安装官方启动器，正在下载它的组件");
             let task = Task::new(Kind::Parts);
             let fetching = parts::fetch(region, &found, limit, &task);
             tokio::pin!(fetching);

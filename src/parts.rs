@@ -1,19 +1,22 @@
 //! The parts of the official launcher that this one needs, for a PC the
 //! official launcher is not installed on.
 //!
-//! The game's website says where the installer is. It is downloaded, its
+//! The game's website, or for Bilibili its game centre, says where the
+//! installer is. It is downloaded, its
 //! signature is checked, and the few files `official.rs` works with are taken
 //! out of it; the installer itself is never run. They are laid out as an
 //! installed launcher is, so that everything else works with them the same.
 //!
 //! The signature is asked of the installer as a whole and not only of the
 //! programs in it: among the files is a script, which has none of its own.
+//! Whose region the parts are for they are asked themselves, before they are
+//! put to use: the same maker signs those of China and of Bilibili.
 //! They are kept in the cache, which goes when the launcher is uninstalled.
 
 use crate::engine::{self, Job, Limit, Outcome};
 use crate::i18n::tr;
-use crate::official::numbers;
-use crate::region::Region;
+use crate::official::{numbers, Official, WrongRegion};
+use crate::region::{Region, Site};
 use crate::t;
 use crate::task::{Kind, Phase, Task};
 use anyhow::{anyhow, bail, Context, Result};
@@ -37,6 +40,8 @@ const PARTS: [&str; 10] = [
     "resources/app.asar.unpacked/node_modules/napi-cutils/dist/index.js",
     "resources/app.asar.unpacked/node_modules/napi-cutils/build/Release/cutils.node",
 ];
+/// Beside the parts: the address of the installer they are from.
+const ORIGIN: &str = "origin.txt";
 const CONNECTIONS: usize = 16;
 /// Nothing near this is an installer of the launcher (190 MB).
 const LARGEST: u64 = 1 << 30;
@@ -53,16 +58,29 @@ pub fn base(region: Region) -> PathBuf {
 /// The installer the website has on offer.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Installer {
-    pub version: String,
+    /// None where its name does not say.
+    version: Option<String>,
     host: String,
     remote: String,
     size: u64,
 }
 
+impl Installer {
+    /// Whether it has other parts than those of version `have`, which came
+    /// from the address `origin`.
+    fn is_news(&self, have: &str, origin: Option<&str>) -> bool {
+        match &self.version {
+            Some(version) => numbers(version) > numbers(have),
+            None => origin != Some(self.remote.as_str()),
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
+#[serde(default)]
 struct Downloads {
-    native_launcher_download_url: String,
+    #[serde(rename = "nativeLauncherDownloadUrl", alias = "pc_download_link")]
+    url: String,
 }
 
 /// `AzurPromilia_setup_1.0.2.2_TC.exe` is of version 1.0.2.2.
@@ -71,10 +89,11 @@ fn version_in(name: &str) -> Option<&str> {
     name.trim_end_matches(".exe").split(['_', '-']).find(is_version)
 }
 
-/// Server, path and version of the installer at `url`.
-fn take_apart(url: &str) -> Option<(String, String, String)> {
+/// Server and path of the installer at `url`, and its version if it is named
+/// after that.
+fn take_apart(url: &str) -> Option<(String, String, Option<String>)> {
     let url = reqwest::Url::parse(url).ok().filter(|u| u.scheme() == "https")?;
-    let version = version_in(url.path_segments()?.next_back()?)?.to_string();
+    let version = version_in(url.path_segments()?.next_back().filter(|name| name.ends_with(".exe"))?).map(str::to_string);
     let host = format!("{}/", url.origin().ascii_serialization());
     let remote = url.as_str().strip_prefix(&host)?.to_string();
     Some((host, remote, version))
@@ -82,11 +101,19 @@ fn take_apart(url: &str) -> Option<(String, String, String)> {
 
 /// Ask the website, the way its download button does.
 pub async fn look(region: Region) -> Result<Installer> {
-    let game = region.site_game().ok_or_else(|| anyhow!("{}", t!("无法自动获取{}的官方组件，请安装它的官方启动器", region.name())))?;
-    let http = crate::trust::with_windows(reqwest::Client::builder()).https_only(true).connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(15)).build()?;
+    let http = crate::trust::with_windows(reqwest::Client::builder()).https_only(true).connect_timeout(Duration::from_secs(5)).timeout(Duration::from_secs(15));
+    let (http, game) = match region.site() {
+        Site::Own(game) => (http.build()?, game),
+        Site::Bilibili(game) => {
+            // It turns away whoever gives no name.
+            let http = http.user_agent(crate::update::USER_AGENT).build()?;
+            let ask = http.get("https://line1-h5-pc-api.biligame.com/game/detail/gameinfo").query(&[("game_base_id", game)]);
+            return offered(&http, ask).await;
+        }
+    };
     let mut last = anyhow!(tr("没有可用的服务器"));
     for base in region.bases() {
-        match look_at(&http, base, region, game).await {
+        match offered(&http, question(&http, base, region, game)).await {
             Ok(found) => return Ok(found),
             Err(e) => last = e,
         }
@@ -94,24 +121,25 @@ pub async fn look(region: Region) -> Result<Installer> {
     Err(last)
 }
 
-async fn look_at(http: &reqwest::Client, base: &str, region: Region, game: &str) -> Result<Installer> {
+/// What the game's own website asks its server `base`.
+fn question(http: &reqwest::Client, base: &str, region: Region, game: &str) -> reqwest::RequestBuilder {
     use md5::Digest;
-    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH)?.as_millis().to_string();
+    let at = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis().to_string();
     // A checksum of the question, which every visitor's browser works out;
     // there is no key to it, unlike what the launcher's service asks for.
     let sum = crate::util::hex(&md5::Md5::digest(format!("{}gameId={}", at, game)));
-    let response = http
-        .get(format!("{}/activity/web/download/info", base))
+    http.get(format!("{}/activity/web/download/info", base))
         .query(&[("gameId", game)])
         .header("timestamp", at)
         .header("sign", sum)
         .header("grp-channel-code", region.channel())
         .header("lang", region.lang())
-        .send()
-        .await
-        .context(tr("连接不上官方服务器"))?;
-    let said: Downloads = crate::api::unwrap(response.json().await.context(tr("官方服务器的回答无法识别"))?)?;
-    let url = said.native_launcher_download_url;
+}
+
+/// The installer that the answer to `ask` names.
+async fn offered(http: &reqwest::Client, ask: reqwest::RequestBuilder) -> Result<Installer> {
+    let response = ask.send().await.context(tr("连接不上官方服务器"))?;
+    let Downloads { url } = crate::api::unwrap(response.json().await.context(tr("官方服务器的回答无法识别"))?)?;
     let (host, remote, version) = take_apart(&url).ok_or_else(|| anyhow!("{}", t!("官网给出的安装包地址无法识别：{}", url)))?;
     let head = http.head(&url).send().await.and_then(|r| r.error_for_status()).context(tr("连接不上官方服务器"))?;
     let size = head.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok()).filter(|n| (1..LARGEST).contains(n));
@@ -122,7 +150,7 @@ async fn look_at(http: &reqwest::Client, base: &str, region: Region, game: &str)
 /// Download the installer and take the parts out of it. A download that is
 /// stopped goes on the next time where it was.
 pub async fn fetch(region: Region, found: &Installer, limit: Arc<Limit>, task: &Task) -> Result<Outcome> {
-    crate::note!("fetching the official parts {} for {}", found.version, region.id());
+    crate::note!("fetching the official parts for {}: {}", region.id(), found.remote);
     let file = store().join(format!("installer-{}.exe", region.id()));
     let job = Job { name: tr("官方安装包").into(), path: file.clone(), size: found.size, md5: None, remote: found.remote.clone() };
     *task.phase.lock() = Phase::Downloading;
@@ -131,15 +159,15 @@ pub async fn fetch(region: Region, found: &Installer, limit: Arc<Limit>, task: &
         return Ok(Outcome::Stopped);
     }
     *task.phase.lock() = Phase::Finishing;
-    let version = found.version.clone();
-    tokio::task::spawn_blocking(move || {
-        let done = unpack(region, &file, &version);
+    let from = found.clone();
+    let version = tokio::task::spawn_blocking(move || {
+        let done = unpack(region, &file, &from);
         // Of no more use, and if it was not right it has to be fetched anew.
         let _ = std::fs::remove_file(&file);
         done
     })
     .await??;
-    crate::note!("the official parts {} for {} are in place", found.version, region.id());
+    crate::note!("the official parts {} for {} are in place", version, region.id());
     Ok(Outcome::Done)
 }
 
@@ -147,7 +175,8 @@ pub async fn fetch(region: Region, found: &Installer, limit: Arc<Limit>, task: &
 /// may one day not be answered any more. Returns whether there were.
 pub async fn renew(region: Region, have: &str, limit: Arc<Limit>) -> Result<bool> {
     let found = look(region).await?;
-    if numbers(&found.version) <= numbers(have) {
+    let origin = std::fs::read_to_string(base(region).join(have).join(ORIGIN)).ok();
+    if !found.is_news(have, origin.as_deref()) {
         return Ok(false);
     }
     Ok(fetch(region, &found, limit, &Task::new(Kind::Parts)).await? == Outcome::Done)
@@ -158,7 +187,7 @@ pub async fn renew(region: Region, have: &str, limit: Arc<Limit>) -> Result<bool
 pub fn prune() {
     let within = |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
     for region in Region::ALL {
-        let Some(newest) = crate::official::Official::at(region, &base(region)) else { continue };
+        let Some(newest) = Official::at(region, &base(region)) else { continue };
         for old in within(&base(region)).into_iter().filter(|p| *p != newest.root) {
             let _ = std::fs::remove_dir_all(old);
         }
@@ -173,15 +202,44 @@ pub fn prune() {
     }
 }
 
+/// The version the program `exe` says it is of.
+fn version_of(exe: &Path) -> Option<String> {
+    use windows_sys::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW, VS_FIXEDFILEINFO};
+    let exe = crate::util::wide(exe);
+    let size = unsafe { GetFileVersionInfoSizeW(exe.as_ptr(), std::ptr::null_mut()) };
+    // Of a type that stands where the structure within may.
+    let mut block = vec![0u32; size.div_ceil(4) as usize];
+    let (mut at, mut len) = (std::ptr::null_mut(), 0u32);
+    let root = crate::util::wide("\\");
+    let found = size > 0
+        && unsafe { GetFileVersionInfoW(exe.as_ptr(), 0, size, block.as_mut_ptr().cast()) != 0 }
+        && unsafe { VerQueryValueW(block.as_ptr().cast(), root.as_ptr(), &mut at, &mut len) != 0 }
+        && len as usize >= std::mem::size_of::<VS_FIXEDFILEINFO>();
+    let (high, low) = found.then(|| unsafe { &*(at as *const VS_FIXEDFILEINFO) }).map(|i| (i.dwFileVersionMS, i.dwFileVersionLS))?;
+    Some(format!("{}.{}.{}.{}", high >> 16, high & 0xffff, low >> 16, low & 0xffff))
+}
+
+/// Have the parts in `root` sign something, which shows that they work here
+/// and whose they are.
+fn try_out(region: Region, root: &Path) -> Result<()> {
+    let parts = Official { region, key: None, base: base(region), root: root.to_path_buf() };
+    match parts.sign(&["-".into()]) {
+        Ok(_) => Ok(()),
+        Err(e) if e.is::<WrongRegion>() => bail!("{}", t!("下载到的安装包不是{}的，没有使用它", region.name())),
+        Err(e) => Err(e),
+    }
+}
+
 /// Take the parts out of the installer `file`, if it is the maker's own.
-fn unpack(region: Region, file: &Path, version: &str) -> Result<()> {
+/// Returns their version.
+fn unpack(region: Region, file: &Path, from: &Installer) -> Result<String> {
     use std::os::windows::fs::OpenOptionsExt;
     use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
     // Nobody else can write to it from here until the parts are out.
     let opened = crate::fsx::patiently("opening", file, || std::fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(file));
     let opened = opened.with_context(|| t!("无法打开 {}", file.display()))?;
     let signer = crate::signer::organization(&opened, file).context(tr("官方安装包没有通过签名校验"))?;
-    if region.maker() != Some(signer.as_str()) {
+    if region.maker() != signer {
         bail!("{}", t!("安装包的签名者是“{}”，不是{}的运营方，没有使用它", signer, region.name()));
     }
     let map = unsafe { memmap2::Mmap::map(&opened) }.with_context(|| t!("无法打开 {}", file.display()))?;
@@ -189,20 +247,31 @@ fn unpack(region: Region, file: &Path, version: &str) -> Result<()> {
 
     let fresh = store().join(format!("unpacking-{}-{}", region.id(), std::process::id()));
     let _ = std::fs::remove_dir_all(&fresh);
-    let placed = items.iter().try_for_each(|item| item.write(&fresh)).and_then(|()| {
-        let place = base(region).join(version);
-        std::fs::create_dir_all(base(region))?;
-        if place.exists() {
-            std::fs::remove_dir_all(&place)?;
-        }
-        // A virus scanner may still be at the programs just written.
-        crate::fsx::patiently("putting in place", &place, || std::fs::rename(&fresh, &place))?;
-        Ok(())
-    });
-    if placed.is_err() {
-        let _ = std::fs::remove_dir_all(&fresh);
+    let written = items.iter().try_for_each(|item| item.write(&fresh)).context(tr("解出官方组件失败"));
+    let placed = written.and_then(|()| try_out(region, &fresh)).and_then(|()| place(region, &fresh, from).context(tr("解出官方组件失败")));
+    // Gone already, if they were put in place.
+    let _ = std::fs::remove_dir_all(&fresh);
+    placed
+}
+
+/// Put the parts in `fresh` where `Official` finds them. Returns the version
+/// that is in use then.
+fn place(region: Region, fresh: &Path, from: &Installer) -> Result<String> {
+    let version = from.version.clone().or_else(|| version_of(&fresh.join("launcher.exe"))).context("no version")?;
+    // The address alone can change, and those that are there may be at work.
+    if let Some(have) = Official::at(region, &base(region)).filter(|have| numbers(&have.version()) >= numbers(&version)) {
+        std::fs::write(have.root.join(ORIGIN), &from.remote)?;
+        return Ok(have.version());
     }
-    placed.context(tr("解出官方组件失败"))
+    std::fs::write(fresh.join(ORIGIN), &from.remote)?;
+    let place = base(region).join(&version);
+    std::fs::create_dir_all(base(region))?;
+    if place.exists() {
+        std::fs::remove_dir_all(&place)?;
+    }
+    // A virus scanner may still be at the programs just written.
+    crate::fsx::patiently("putting in place", &place, || std::fs::rename(fresh, &place))?;
+    Ok(version)
 }
 
 fn u16_at(bytes: &[u8], at: usize) -> Option<usize> {

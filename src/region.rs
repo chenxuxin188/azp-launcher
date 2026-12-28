@@ -15,6 +15,16 @@ pub enum Region {
     Tc,
 }
 
+/// Where the installer of an official launcher is asked for, and what the
+/// game is called there.
+#[derive(Clone, Copy, Debug)]
+pub enum Site {
+    /// The website of the game, which is asked at the region's own servers.
+    Own(&'static str),
+    /// The game centre of Bilibili.
+    Bilibili(&'static str),
+}
+
 impl Region {
     pub const ALL: [Region; 3] = [Region::Cn, Region::Bili, Region::Tc];
 
@@ -76,31 +86,29 @@ impl Region {
         }
     }
 
-    /// What its website calls the game when it asks where the official
-    /// launcher's installer is. None where there is no such website.
-    pub fn site_game(self) -> Option<&'static str> {
+    pub fn site(self) -> Site {
         match self {
-            Region::Cn => Some("35"),
-            Region::Bili => None,
-            Region::Tc => Some("43"),
+            Region::Cn => Site::Own("35"),
+            Region::Bili => Site::Bilibili("114346"),
+            Region::Tc => Site::Own("43"),
         }
     }
 
-    /// Who signs its official launcher, as far as that is known.
-    pub fn maker(self) -> Option<&'static str> {
+    /// Who signs its official launcher. That does not tell China's from
+    /// Bilibili's: they come from the same maker.
+    pub fn maker(self) -> &'static str {
         match self {
-            Region::Cn => Some("上海蛮奈网络科技有限公司"),
-            Region::Bili => None,
-            Region::Tc => Some("JIMI PTE. LTD."),
+            Region::Cn | Region::Bili => "上海蛮奈网络科技有限公司",
+            Region::Tc => "JIMI PTE. LTD.",
         }
     }
 
-    /// Where its official launcher is to be had, as far as that is known.
-    pub fn home(self) -> Option<&'static str> {
+    /// Where its official launcher is to be had.
+    pub fn home(self) -> &'static str {
         match self {
-            Region::Cn => Some("https://azurpromilia.manjuu.com/"),
-            Region::Bili => None,
-            Region::Tc => Some("https://azurpromilia.jimi-global.com/home/"),
+            Region::Cn => "https://azurpromilia.manjuu.com/",
+            Region::Bili => "https://www.biligame.com/detail/?id=114346",
+            Region::Tc => "https://azurpromilia.jimi-global.com/home/",
         }
     }
 }
