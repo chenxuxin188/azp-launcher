@@ -1,3 +1,4 @@
 # The public half of the key that update lists are signed with (see src/manifest.rs).
-# Not made yet: `azp new-update-key --key <file to keep secret>` writes it here.
-# Until then launchers learn of updates from GitHub's own listing only.
+# Made by `azp new-update-key`. Launchers built with it accept lists signed
+# with the private half only: losing that half means no more updates for them.
+63a341f85b310524291367a6fd89a6ec21e5dde64cc6854c985022513f1c7be0
