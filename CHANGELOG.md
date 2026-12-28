@@ -16,4 +16,4 @@
 - 安装窗口：第一次运行 `azp.exe` 时把启动器装到选定的文件夹，可以创建桌面快捷方式和开始菜单项，也可以在设置或 Windows 的应用列表里卸载。
 - 启动器自更新：启动时和之后每六小时检查一次新版本，在设置里点一下即可更新并重新打开，正在进行的下载会自动继续。GitHub 连不上时改用公共镜像，镜像给的文件要和签名的更新清单一致才会使用。可以在设置里关掉自动检查。命令行为 `azp self-update [--check]`。
 
-[0.3.0-beta]: https://github.com/chenxuxin188/promilia-launcher/releases/tag/v0.3.0-beta
+[0.3.0-beta]: https://github.com/chenxuxin188/azp-launcher/releases/tag/v0.3.0-beta

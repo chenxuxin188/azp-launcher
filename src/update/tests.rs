@@ -89,12 +89,12 @@ fn an_update_that_was_not_put_in_place_stays_on_show_when_the_next_look_is_due()
 
 #[test]
 fn the_update_comes_from_this_project_only() {
-    assert!(is_release_file("https://github.com/chenxuxin188/promilia-launcher/releases/download/v0.1.0/azp.exe"));
+    assert!(is_release_file("https://github.com/chenxuxin188/azp-launcher/releases/download/v0.1.0/azp.exe"));
     assert!(is_release_file(&exe_url("0.1.0-beta.6")));
     for other in [
-        "http://github.com/chenxuxin188/promilia-launcher/releases/download/v0.1.0/azp.exe",
+        "http://github.com/chenxuxin188/azp-launcher/releases/download/v0.1.0/azp.exe",
         "https://github.com/somebody-else/azp-launcher/releases/download/v9/azp.exe",
-        "https://github.com.example.org/chenxuxin188/promilia-launcher/releases/download/v9/azp.exe",
+        "https://github.com.example.org/chenxuxin188/azp-launcher/releases/download/v9/azp.exe",
         "https://example.org/azp.exe",
         "file:///C:/azp.exe",
     ] {
@@ -119,7 +119,7 @@ fn github_first_then_the_mirrors() {
     assert_eq!(through[0].url(&exe), exe);
     assert_eq!(
         through[2].url(&exe),
-        "https://a.example/https://github.com/chenxuxin188/promilia-launcher/releases/download/v1.2.3/azp.exe"
+        "https://a.example/https://github.com/chenxuxin188/azp-launcher/releases/download/v1.2.3/azp.exe"
     );
 }
 

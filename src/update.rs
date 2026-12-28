@@ -48,7 +48,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 /// `owner/name` of the GitHub repository releases are published in.
-pub const REPO: &str = "chenxuxin188/promilia-launcher";
+pub const REPO: &str = "chenxuxin188/azp-launcher";
 const ASSET: &str = "azp.exe";
 /// The branch and file the signed list is published as.
 const LIST_BRANCH: &str = "update";
