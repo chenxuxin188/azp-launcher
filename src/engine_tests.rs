@@ -12,6 +12,8 @@ enum Spoil {
     Cut,
     /// The right size with wrong contents.
     Wrong,
+    /// All of the file, whichever part of it was asked for.
+    Whole,
 }
 
 struct Server {
@@ -60,8 +62,12 @@ async fn serve(files: HashMap<String, Vec<u8>>, spoil: impl Fn(&str, u32) -> Spo
                         None => whole.clone(),
                     };
                     let how = spoil(&path, n);
+                    if how == Spoil::Whole {
+                        body = whole.clone();
+                    }
                     let status = match how {
                         Spoil::Status(s) => s,
+                        Spoil::Whole => 200,
                         _ if range.is_some() => 206,
                         _ => 200,
                     };
@@ -242,4 +248,21 @@ fn a_fast_address_is_preferred_and_one_that_fails_rests() {
     assert!((0..50u64).any(|n| !Arc::ptr_eq(&choose(&near, Some(&near[2]), (n * 7919) | (1 << 60)), &near[2])));
     edges[0].failed();
     assert_eq!(picks(&edges), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_always_sends_the_whole_file_will_do() {
+    let case = Case::new("whole", &[15 * MB + 7, 500]);
+    let server = serve(case.files.clone(), |_, _| Spoil::Whole).await;
+    let progress = Arc::new(Progress::default());
+    assert_eq!(go(&case, &server, &progress, CancellationToken::new()).await.unwrap(), Outcome::Done);
+    case.right();
+    assert_eq!(progress.done.load(Relaxed), progress.total.load(Relaxed));
+}
+
+#[test]
+fn only_a_store_that_denies_says_there_is_no_file() {
+    assert!(absent(404, b"text/html") && absent(403, b"application/xml"));
+    // Something in between that refuses, and a server in trouble.
+    assert!(!absent(403, b"text/html; charset=UTF-8") && !absent(403, b"") && !absent(503, b"application/xml"));
 }

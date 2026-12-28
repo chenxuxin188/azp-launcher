@@ -22,6 +22,7 @@ azp status  [选项]      显示已安装的版本和服务器上的版本
 azp install [选项]      安装、继续安装或更新
 azp repair  [选项]      校验全部文件并重新下载有问题的
 azp preload [选项]      预下载下一个版本
+azp resources [选项]    下载进入游戏后要下载的资源（先进一次游戏，看到下载提示后退出）
 azp quit                让正在运行的启动器退出（下载进度会保留）
 azp self-install <文件夹> [--no-shortcuts]   不经过安装窗口直接安装启动器
 azp self-update [--check]   更新启动器；--check 只查询不更新
@@ -41,7 +42,7 @@ azp sign-update --exe <文件> --version <版本> [--prerelease] [--previous <�
 ";
 
 pub fn is_command(arg: &str) -> bool {
-    matches!(arg, "status" | "install" | "repair" | "preload" | "quit" | "self-install" | "self-uninstall" | "self-update" | "new-update-key" | "sign-update" | "help" | "--help" | "-h")
+    matches!(arg, "status" | "install" | "repair" | "preload" | "resources" | "quit" | "self-install" | "self-uninstall" | "self-update" | "new-update-key" | "sign-update" | "help" | "--help" | "-h")
 }
 
 /// The official launcher, or the parts of it, which are fetched if they are
@@ -100,6 +101,7 @@ pub fn run(args: &[String]) -> Result<()> {
         "install" => Some(Kind::Install),
         "repair" => Some(Kind::Repair),
         "preload" => Some(Kind::Preload),
+        "resources" => Some(Kind::Resources),
         _ => {
             print!("{}", HELP);
             return Ok(());
@@ -150,6 +152,10 @@ pub fn run(args: &[String]) -> Result<()> {
                 println!("启动参数    {} {}", start.launch_entry, start.launch_params);
             }
             println!("预下载      {}", versions.preload().map_or("无", |p| p.version_name.as_str()));
+            if settings.region.resources().is_some() {
+                let left = crate::resources::pending(&dir, settings.region);
+                println!("游戏内资源  {}", if left == 0 { "没有已知要下载的".into() } else { format!("还要下载 {}", fmt_bytes(left)) });
+            }
             return Ok(());
         };
         // The window may be at work on the same folder.
@@ -161,8 +167,13 @@ pub fn run(args: &[String]) -> Result<()> {
         share.rate.store(limit as u64 * 1_048_576, Relaxed);
         let begun = Instant::now();
         let job = {
-            let (api, task, dir) = (api.clone(), task.clone(), dir.clone());
-            tokio::spawn(async move { crate::task::run(&api, &versions, &dir, conns, share, &task).await })
+            let (api, task, dir, region) = (api.clone(), task.clone(), dir.clone(), settings.region);
+            tokio::spawn(async move {
+                match kind {
+                    Kind::Resources => crate::resources::run(&dir, region, conns, share, &task).await,
+                    _ => crate::task::run(&api, &versions, &dir, conns, share, &task).await,
+                }
+            })
         };
         let (mut last, mut since) = (0, None);
         while !job.is_finished() {

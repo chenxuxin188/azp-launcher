@@ -35,6 +35,10 @@ const PIECE: u64 = 4 << 20;
 /// Files from this size on are fetched in pieces.
 const LARGE: u64 = 8 << 20;
 const SMALL: u64 = 1 << 20;
+/// A server that sends all of a file where a piece was asked for is put up
+/// with to this size: the rest is read and dropped. Taiwan's does so with the
+/// list of the game's files, which it takes for a text.
+const RESENT: u64 = 64 << 20;
 /// How much of a piece is gathered before it goes to the disk.
 const WRITE: usize = 128 << 10;
 /// Nothing at all came in for this long, over no connection: the line is
@@ -102,6 +106,17 @@ pub struct Progress {
     pub received: AtomicU64,
     /// Nothing gets through right now; it is being tried again.
     pub stuck: AtomicBool,
+}
+
+type Tell = Box<dyn Fn(&Job) + Send + Sync>;
+
+/// Who is told of each file, from many threads.
+pub struct Told {
+    /// It is in its place.
+    pub finished: Tell,
+    /// The servers say there is no such file, and it is done without. None:
+    /// that is a failure like any other.
+    pub gone: Option<Tell>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -207,6 +222,8 @@ struct Open {
     left: AtomicUsize,
     /// How often the whole of it came out wrong.
     wrong: AtomicU32,
+    /// Given up, see `Told::gone`.
+    gone: AtomicBool,
     record: Mutex<()>,
 }
 
@@ -275,7 +292,9 @@ struct Run {
     begun: Instant,
     /// What went wrong last, to be told if the line stays down.
     trouble: Mutex<String>,
-    finished: Box<dyn Fn(&Job) + Send + Sync>,
+    /// Where the files were to go that the servers do not have.
+    given_up: Mutex<Vec<PathBuf>>,
+    told: Told,
 }
 
 impl Run {
@@ -319,6 +338,10 @@ pub async fn run(
     cancel: CancellationToken,
     finished: impl Fn(&Job) + Send + Sync + 'static,
 ) -> Result<Outcome> {
+    run_telling(jobs, hosts, connections, limit, progress, cancel, Told { finished: Box::new(finished), gone: None }).await
+}
+
+pub async fn run_telling(jobs: Vec<Job>, hosts: &[String], connections: usize, limit: Arc<Limit>, progress: Arc<Progress>, cancel: CancellationToken, told: Told) -> Result<Outcome> {
     progress.total.store(jobs.iter().map(|j| j.size).sum(), Relaxed);
     progress.files.store(jobs.len() as u64, Relaxed);
     if jobs.is_empty() {
@@ -340,7 +363,8 @@ pub async fn run(
         heard: AtomicU64::new(0),
         begun: Instant::now(),
         trouble: Mutex::new(String::new()),
-        finished: Box::new(finished),
+        given_up: Mutex::new(Vec::new()),
+        told,
     });
     // Files whose pieces were all there already, and only want checking.
     for file in whole {
@@ -368,6 +392,11 @@ pub async fn run(
     let all = async { while workers.join_next().await.is_some() {} };
     tokio::select! { _ = all => {}, _ = watch => {} }
     run.progress.stuck.store(false, Relaxed);
+    // Only now: a piece that was on its way would have made the file anew.
+    for path in run.given_up.lock().drain(..) {
+        let _ = std::fs::remove_file(beside(&path, ".~pl"));
+        let _ = std::fs::remove_file(beside(&path, ".~pl.seg"));
+    }
     let of_edges: Vec<String> = run.edges.iter().map(|e| format!("{} {:.1}", e.at, *e.speed.lock() / 1e6)).collect();
     crate::note!("MB/s of one connection, by address: {}", of_edges.join(", "));
     if let Some(e) = run.failure.lock().take() {
@@ -392,7 +421,7 @@ fn prepare(jobs: Vec<Job>, progress: &Progress) -> Result<Prepared> {
     let (mut large, mut small, mut whole) = (VecDeque::new(), VecDeque::new(), Vec::new());
     for job in jobs {
         let there = if pieces_of(job.size) > 1 { left_over(&job) } else { HashSet::new() };
-        let file = Arc::new(Open { left: AtomicUsize::new(pieces_of(job.size) - there.len()), job, wrong: AtomicU32::new(0), record: Mutex::new(()) });
+        let file = Arc::new(Open { left: AtomicUsize::new(pieces_of(job.size) - there.len()), job, wrong: AtomicU32::new(0), gone: AtomicBool::new(false), record: Mutex::new(()) });
         for nth in 0..file.pieces() {
             let piece = Piece { file: file.clone(), nth, tries: 0 };
             if there.contains(&nth) {
@@ -422,6 +451,9 @@ async fn work(run: Arc<Run>, me: usize) {
             tokio::time::sleep(Duration::from_millis(50)).await;
             continue;
         };
+        if piece.file.gone.load(Relaxed) {
+            continue;
+        }
         edge = choose(&run.edges, Some(&edge), run.lot());
         let counted = Arc::new(AtomicU64::new(0));
         let begun = Instant::now();
@@ -440,7 +472,14 @@ async fn work(run: Arc<Run>, me: usize) {
                 match trouble {
                     Trouble::Stopped => return,
                     Trouble::Disk(e) => return run.fail(e),
-                    Trouble::Net(e) => {
+                    // Asked more than once: a server may not have it yet.
+                    Trouble::Gone(_) if piece.tries >= 2 && run.told.gone.is_some() => give_up(&run, &piece.file),
+                    Trouble::Gone(_) | Trouble::Net(_) => {
+                        let e = match trouble {
+                            Trouble::Net(e) => e,
+                            Trouble::Gone(status) => t!("服务器返回 {}", status),
+                            _ => unreachable!(),
+                        };
                         edge.failed();
                         *run.trouble.lock() = e.clone();
                         piece.tries += 1;
@@ -458,10 +497,34 @@ async fn work(run: Arc<Run>, me: usize) {
     }
 }
 
+/// Do without a file the servers do not have.
+fn give_up(run: &Run, file: &Open) {
+    // Its other pieces are not there either.
+    if file.gone.swap(true, Relaxed) {
+        return;
+    }
+    run.given_up.lock().push(file.job.path.clone());
+    if let Some(gone) = &run.told.gone {
+        gone(&file.job);
+    }
+    run.progress.total.fetch_sub(file.job.size, Relaxed);
+    run.progress.files.fetch_sub(1, Relaxed);
+    run.files_left.fetch_sub(1, Relaxed);
+}
+
 enum Trouble {
     Stopped,
+    /// There is no such file on the server, which said so with this status.
+    Gone(u16),
     Net(String),
     Disk(anyhow::Error),
+}
+
+/// Whether an answer means that there is no such file. Taiwan's servers keep
+/// the files in a store (S3) that says "denied" for what it does not have, in
+/// XML; a refusal by anything else is a page.
+fn absent(status: u16, kind: &[u8]) -> bool {
+    status == 404 || (status == 403 && kind.starts_with(b"application/xml"))
 }
 
 /// Bring one piece to its place in the unfinished file. For a file that is
@@ -491,10 +554,15 @@ async fn fetch(run: &Arc<Run>, piece: &Piece, edge: &Edge, counted: &AtomicU64) 
     let net = |e: reqwest::Error| Trouble::Net(plain(&e));
     let mut response = request.send().await.map_err(net)?;
     let wanted = if whole { 200 } else { 206 };
-    if response.status().as_u16() != wanted {
-        return Err(Trouble::Net(t!("服务器返回 {}", response.status().as_u16())));
+    let status = response.status().as_u16();
+    if absent(status, response.headers().get("content-type").map_or(b"", |t| t.as_bytes())) {
+        return Err(Trouble::Gone(status));
     }
-    if response.content_length().is_some_and(|n| n != len) {
+    let resent = !whole && status == 200 && size <= RESENT;
+    if status != wanted && !resent {
+        return Err(Trouble::Net(t!("服务器返回 {}", status)));
+    }
+    if response.content_length().is_some_and(|n| n != if resent { size } else { len }) {
         return Err(Trouble::Net(tr("服务器给出的大小不对").into()));
     }
 
@@ -502,20 +570,29 @@ async fn fetch(run: &Arc<Run>, piece: &Piece, edge: &Edge, counted: &AtomicU64) 
     let (mut buffer, mut at) = (Vec::with_capacity(WRITE.min(len as usize)), from);
     let end = from + len;
     let mut second = (Instant::now(), 0u64);
+    let mut before = if resent { from as usize } else { 0 };
     loop {
-        let chunk = response.chunk().await.map_err(net)?;
-        if let Some(chunk) = &chunk {
+        let mut chunk = response.chunk().await.map_err(net)?;
+        if let Some(chunk) = &mut chunk {
+            let came = chunk.len();
+            if resent {
+                let skipped = before.min(came);
+                before -= skipped;
+                let left = (end - at) as usize - buffer.len();
+                *chunk = chunk.slice(skipped..came.min(skipped + left));
+            }
             if at + (buffer.len() + chunk.len()) as u64 > end {
                 return Err(Trouble::Net(tr("服务器给出的内容过长").into()));
             }
-            run.limit.take(chunk.len()).await;
+            run.limit.take(came).await;
             run.heard.store(run.begun.elapsed().as_millis() as u64, Relaxed);
-            run.progress.received.fetch_add(chunk.len() as u64, Relaxed);
+            run.progress.received.fetch_add(came as u64, Relaxed);
             run.progress.done.fetch_add(chunk.len() as u64, Relaxed);
             counted.fetch_add(chunk.len() as u64, Relaxed);
             buffer.extend_from_slice(chunk);
-            second.1 += chunk.len() as u64;
+            second.1 += came as u64;
         }
+        let last = chunk.is_none() || (resent && at + buffer.len() as u64 == end);
         // A connection that only trickles while the server's others run is
         // given up for a new one.
         if second.0.elapsed() > Duration::from_secs(10) {
@@ -525,7 +602,7 @@ async fn fetch(run: &Arc<Run>, piece: &Piece, edge: &Edge, counted: &AtomicU64) 
             }
             second = (Instant::now(), 0);
         }
-        if buffer.len() >= WRITE || (chunk.is_none() && !buffer.is_empty()) {
+        if buffer.len() >= WRITE || (last && !buffer.is_empty()) {
             let (file, mut taken, mut hash, place) = (file.clone(), std::mem::take(&mut buffer), hasher.take(), at);
             at += taken.len() as u64;
             let written = tokio::task::spawn_blocking(move || {
@@ -540,7 +617,7 @@ async fn fetch(run: &Arc<Run>, piece: &Piece, edge: &Edge, counted: &AtomicU64) 
             done.map_err(&disk)?;
             (buffer, hasher) = (empty, hash);
         }
-        if chunk.is_none() {
+        if last {
             break;
         }
     }
@@ -562,7 +639,7 @@ fn plain(e: &reqwest::Error) -> String {
     cause.to_string()
 }
 
-fn disk_error(name: &str, e: std::io::Error) -> anyhow::Error {
+pub fn disk_error(name: &str, e: std::io::Error) -> anyhow::Error {
     match e.raw_os_error() {
         Some(112 | 39) => anyhow!(tr("磁盘空间不足")),
         Some(5) => anyhow!("{}", t!("没有权限写入 {}，请检查文件夹权限，或关闭占用它的程序", name)),
@@ -628,7 +705,7 @@ fn complete(run: &Run, file: Arc<Open>, digest: Option<[u8; 16]>) {
         return run.fail(disk_error(&job.name, e));
     }
     let _ = std::fs::remove_file(&record);
-    (run.finished)(job);
+    (run.told.finished)(job);
     run.progress.files_done.fetch_add(1, Relaxed);
     run.files_left.fetch_sub(1, Relaxed);
 }

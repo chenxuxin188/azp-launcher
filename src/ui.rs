@@ -527,7 +527,15 @@ impl Window {
         let cancelling = task.as_ref().is_some_and(|t| t.cancel.is_cancelled());
         let mut primary = inner.with_min_y(inner.bottom() - 52.0);
         let next = versions.as_ref().and_then(|v| v.preload());
-        if beside || (next.is_some() && local.installed.is_some() && !quiet) {
+        // Needed for this version, so it goes before what the next one will need.
+        if task.is_none() && main == Main::Play && local.resources > 0 {
+            let text = if paused == Some(Kind::Resources) { tr("继续下载资源").into() } else { t!("下载资源 {}", fmt_bytes(local.resources)) };
+            let small = primary.with_max_x(primary.left() + 152.0);
+            primary.set_left(small.right() + 10.0);
+            if button(ui, small, &text, Tone::Secondary, true).clicked() {
+                shared.begin(Kind::Resources);
+            }
+        } else if beside || (next.is_some() && local.installed.is_some() && !quiet) {
             let version = next.map_or("", |v| v.version_name.as_str());
             let (text, enabled) = match (&task, local.preloaded, paused) {
                 (Some(_), ..) if cancelling => (tr("正在暂停…").into(), false),
@@ -546,7 +554,7 @@ impl Window {
         let (label, on) = match main {
             _ if quiet => (if cancelling { tr("正在暂停…") } else { tr("暂停") }, !cancelling),
             Main::Playing => (tr("游戏运行中"), false),
-            _ if paused.is_some_and(|k| k != Kind::Preload) => (tr("继续"), true),
+            _ if paused.is_some_and(|k| !k.can_wait()) => (tr("继续"), true),
             Main::Wait => (tr("请稍候"), false),
             Main::Retry => (tr("重试"), true),
             Main::Install => (tr("安装游戏"), true),
@@ -557,7 +565,7 @@ impl Window {
         if button(ui, primary, label, if quiet { Tone::Secondary } else { Tone::Primary }, on).clicked() {
             match (quiet, paused, main) {
                 (true, ..) => shared.pause(),
-                (_, Some(kind), _) if kind != Kind::Preload => shared.begin(kind),
+                (_, Some(kind), _) if !kind.can_wait() => shared.begin(kind),
                 (_, _, Main::Retry) => shared.refresh(true),
                 (_, _, Main::Play) => shared.play(),
                 // Without an official launcher nobody has said yet where to.
@@ -828,6 +836,7 @@ fn progress(ui: &Ui, inner: Rect, task: &Task, speed: u64) {
                 Kind::Preload => tr("正在预下载"),
                 Kind::Repair => tr("正在修复"),
                 Kind::Install => tr("正在下载"),
+                Kind::Resources => tr("正在下载游戏内资源"),
                 Kind::Parts => tr("正在下载官方组件"),
             };
             (title, format!("{} / {}", fmt_bytes(p.done.load(Relaxed)), fmt_bytes(p.total.load(Relaxed))))

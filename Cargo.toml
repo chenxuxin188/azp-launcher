@@ -42,6 +42,10 @@ md-5 = "0.10"
 # brings it already, so no more code for it.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
+# What the game's lists of resources have to say of a file. The reader of PNG
+# pictures brings this one as well.
+crc32fast = "1"
+
 # Misc
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }

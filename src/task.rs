@@ -25,6 +25,8 @@ pub enum Kind {
     Repair,
     /// Fetch what the next version changes, beside the game.
     Preload,
+    /// Fetch what the game would download itself, see `resources`.
+    Resources,
     /// Fetch the parts of the official launcher, see `parts`.
     Parts,
 }
@@ -32,7 +34,7 @@ pub enum Kind {
 impl Kind {
     /// What is done to the game, and is gone on with after an update of the
     /// launcher. The parts are seen to at every start as it is.
-    pub const ALL: [Kind; 3] = [Kind::Install, Kind::Repair, Kind::Preload];
+    pub const ALL: [Kind; 4] = [Kind::Install, Kind::Repair, Kind::Preload, Kind::Resources];
 
     /// As a command line has it.
     pub fn id(self) -> &'static str {
@@ -40,8 +42,14 @@ impl Kind {
             Kind::Install => "install",
             Kind::Repair => "repair",
             Kind::Preload => "preload",
+            Kind::Resources => "resources",
             Kind::Parts => "parts",
         }
+    }
+
+    /// Whether the game can be played while this is paused.
+    pub fn can_wait(self) -> bool {
+        matches!(self, Kind::Preload | Kind::Resources)
     }
 }
 
@@ -223,7 +231,7 @@ fn jobs(root: &Path, files: Vec<Entry>) -> Vec<Job> {
     files.into_iter().map(job).collect()
 }
 
-fn room(root: &Path, jobs: &[Job]) -> Result<()> {
+pub fn room(root: &Path, jobs: &[Job]) -> Result<()> {
     // What is replaced makes room only once the new file is there.
     let wanted: u64 = jobs.iter().map(|j| j.size.saturating_sub(std::fs::metadata(&j.path).map_or(0, |m| m.len()))).sum::<u64>() + (1 << 30);
     match crate::util::disk_free(root) {

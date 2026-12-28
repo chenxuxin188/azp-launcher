@@ -22,6 +22,7 @@ mod parts;
 #[allow(dead_code)] // Shared with hoyomi-launcher.
 mod reg;
 mod region;
+mod resources;
 mod settings;
 mod setup;
 #[allow(dead_code)] // Shared with hoyomi-launcher.

@@ -31,6 +31,8 @@ pub struct Local {
     pub running: bool,
     /// The version that has been fetched ahead.
     pub preloaded: bool,
+    /// Bytes the game would download itself at its next start.
+    pub resources: u64,
 }
 
 /// What the main button does.
@@ -318,12 +320,14 @@ impl Shared {
             looks.0 += 1;
             looks.0
         };
+        let region = self.settings.lock().region;
         let ahead = self.versions.lock().as_ref().and_then(|v| Some(v.preload()?.version_code.clone()));
         let found = self.game_dir().map_or_else(Local::default, |dir| Local {
             installed: game::installed(&dir),
             begun: game::begun(&dir),
             running: game::is_running(&dir),
             preloaded: ahead.is_some_and(|v| crate::task::preloaded(&dir, &v)),
+            resources: crate::resources::pending(&dir, region),
         });
         let mut looks = self.looks.lock();
         if this < looks.1 {
@@ -464,6 +468,10 @@ impl Shared {
             let worker = {
                 let (me, task) = (me.clone(), task.clone());
                 tokio::spawn(async move {
+                    if kind == Kind::Resources {
+                        let region = me.settings.lock().region;
+                        return crate::resources::run(&dir, region, connections, me.limit.clone(), &task).await;
+                    }
                     let api = me.api()?;
                     crate::task::run(&api, &versions, &dir, connections, me.limit.clone(), &task).await
                 })
@@ -479,6 +487,7 @@ impl Shared {
                         Kind::Install => tr("游戏已安装到最新版本"),
                         Kind::Repair => tr("校验完成，游戏文件完整"),
                         Kind::Preload => tr("预下载完成，版本更新后会直接使用"),
+                        Kind::Resources => tr("游戏内资源已下载完成，可以开始游戏"),
                         Kind::Parts => "", // Not begun here, see above.
                     },
                     false,
@@ -505,11 +514,18 @@ impl Shared {
         *self.notice.lock() = None;
         let me = self.clone();
         self.rt.spawn(async move {
-            let outcome = me.play_now(dir, have).await;
+            let outcome = me.play_now(dir.clone(), have).await;
             me.playing.store(false, Relaxed);
             let made_way = me.make_way.swap(false, Relaxed);
             if let Err(e) = outcome {
                 me.tell(format!("{:#}", e), true);
+            } else {
+                // The game has just saved which resources it wants.
+                let region = me.settings.lock().region;
+                let left = tokio::task::spawn_blocking(move || crate::resources::pending(&dir, region)).await.unwrap_or(0);
+                if left > 0 {
+                    me.tell(t!("游戏内还有 {} 资源要下载，点「下载资源」由启动器下载会更快", crate::util::fmt_bytes(left)), false);
+                }
             }
             me.look();
             if made_way && me.hidden.load(Relaxed) {

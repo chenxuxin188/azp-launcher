@@ -103,6 +103,16 @@ impl Region {
         }
     }
 
+    /// Where its game downloads resources from once it has been started: the
+    /// servers, and the folder there. None where nobody has looked yet.
+    pub fn resources(self) -> Option<([&'static str; 2], &'static str)> {
+        match self {
+            Region::Cn => Some((["https://prod-patch-all-p3-cn.manjuu.com/", "https://l1-prod-patch-all-p3-cn.manjuu.com/"], "project-3/chs/windows/")),
+            Region::Bili => None,
+            Region::Tc => Some((["https://l1-prod-patch-all-p3-cht.jimi-global.com/", "https://l2-prod-patch-all-p3-cht.jimi-global.com/"], "project-3/cht/windows/")),
+        }
+    }
+
     /// Where its official launcher is to be had.
     pub fn home(self) -> &'static str {
         match self {
