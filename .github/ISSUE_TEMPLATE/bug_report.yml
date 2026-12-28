@@ -1,0 +1,94 @@
+name: "问题反馈 / Bug report"
+description: "启动器有地方工作不正常。 / Something in the launcher does not work as it should."
+title: "[Bug] "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        感谢反馈，中文或英文都可以。
+        请不要填写账号、密码等隐私信息，这个页面是公开的。
+
+        Thank you for taking the time. Write in Chinese or English, whichever is easier.
+        Please leave out account names, passwords and anything else that is private: this page is public.
+  - type: input
+    id: version
+    attributes:
+      label: "启动器版本 / Launcher version"
+      description: "显示在窗口左上角。 / Shown at the top left of the window."
+      placeholder: "0.3.0-beta"
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: "出问题的地方 / Where it goes wrong"
+      options:
+        - "下载、安装或更新游戏 / Downloading, installing or updating the game"
+        - "校验修复或预下载 / Repairing or pre-downloading"
+        - "启动游戏 / Starting the game"
+        - "找不到或不识别官方启动器 / The official launcher is not found or not recognised"
+        - "切换区服或语言 / Changing the region or language"
+        - "资讯、图片和背景 / News, pictures and background"
+        - "窗口、托盘和设置 / Window, tray and settings"
+        - "启动器自身的安装、更新或卸载 / Installing, updating or removing the launcher itself"
+        - "其他 / Something else"
+    validations:
+      required: true
+  - type: dropdown
+    id: region
+    attributes:
+      label: "区服 / Region"
+      options:
+        - "国服 / Mainland China"
+        - "B 服 / Bilibili"
+        - "台服（港澳台） / Taiwan, Hong Kong and Macau"
+        - "与区服无关 / Not about one region"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: "发生了什么 / What happened"
+      description: "你看到的现象，启动器有提示的话请原样写出。 / What you saw, with the exact text of any message the launcher showed."
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: "复现步骤 / Steps to make it happen"
+      description: "从打开启动器开始，一步一行。 / What you did, one step a line, from opening the launcher."
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: "你期望的结果 / What you expected"
+  - type: input
+    id: system
+    attributes:
+      label: "Windows 版本 / Windows version"
+      placeholder: "Windows 11 24H2"
+  - type: textarea
+    id: more
+    attributes:
+      label: "截图和其他信息 / Screenshots and anything else"
+      description: "图片可以直接拖进来。下载问题请写上带宽，以及是否使用了代理或加速器。 / Drag pictures in here. For a download problem: your connection's speed and whether a proxy or VPN is in use."
+  - type: textarea
+    id: log
+    attributes:
+      label: "日志 / Log"
+      description: "设置 → 打开日志，把 launcher.log 拖进来。里面是启动器做过的操作和用到的文件夹，没有账号信息，发送前可以先看一遍。 / Settings → Open log, then drag launcher.log in here. It holds what the launcher did and the folders it used, and no account data; look it over before sending."
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: "提交前 / Before sending"
+      options:
+        - label: "我搜索过已有的 issue，没有重复。 / I looked through the existing issues and this one is not there."
+          required: true
+        - label: "在最新版本的启动器里仍然存在。 / It happens in the latest version of the launcher."
+          required: true

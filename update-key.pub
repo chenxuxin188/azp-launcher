@@ -1,0 +1,3 @@
+# The public half of the key that update lists are signed with (see src/manifest.rs).
+# Not made yet: `azp new-update-key --key <file to keep secret>` writes it here.
+# Until then launchers learn of updates from GitHub's own listing only.
