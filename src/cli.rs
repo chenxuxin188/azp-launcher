@@ -1,0 +1,123 @@
+//! The commands the launcher runs without its window.
+
+use crate::api::Api;
+use crate::engine::{Limit, Outcome};
+use crate::official::Official;
+use crate::settings::Settings;
+use crate::task::{Kind, Phase, Task};
+use crate::util::{fmt_bytes, fmt_speed};
+use anyhow::{bail, Context, Result};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering::Relaxed;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+pub const HELP: &str = "\
+Promilia Launcher
+
+promilia                     打开窗口
+promilia status              显示已安装的版本和服务器上的版本
+promilia install [选项]      安装、继续安装或更新
+promilia repair  [选项]      校验全部文件并重新下载有问题的
+promilia preload [选项]      预下载下一个版本
+promilia help                显示这些说明
+
+选项：
+  --dir <文件夹>    游戏文件夹（默认：已知的那个）
+  --conns <数量>    连接数，4-128（默认：设置里的）
+  --limit <MB/s>    限速，0 为不限
+  --secs <秒>       到时间后暂停
+";
+
+pub fn is_command(arg: &str) -> bool {
+    matches!(arg, "status" | "install" | "repair" | "preload" | "help" | "--help" | "-h")
+}
+
+pub fn run(args: &[String]) -> Result<()> {
+    let kind = match args[0].as_str() {
+        "status" => None,
+        "install" => Some(Kind::Install),
+        "repair" => Some(Kind::Repair),
+        "preload" => Some(Kind::Preload),
+        _ => {
+            print!("{}", HELP);
+            return Ok(());
+        }
+    };
+    crate::log::start();
+    let settings = Settings::load();
+    let (mut dir, mut conns, mut limit, mut secs) = (settings.game_dir.clone(), settings.connections, settings.limit_mb, None);
+    let mut rest = args[1..].iter();
+    while let Some(name) = rest.next() {
+        let value = rest.next().with_context(|| format!("{} 后面缺少内容", name))?;
+        match name.as_str() {
+            "--dir" => dir = Some(std::path::absolute(PathBuf::from(value))?),
+            "--conns" => conns = value.parse().context("--conns 要一个数字")?,
+            "--limit" => limit = value.parse().context("--limit 要一个数字")?,
+            "--secs" => secs = Some(value.parse().context("--secs 要一个数字")?),
+            _ => bail!("不认识的选项 {}", name),
+        }
+    }
+    let official = Arc::new(Official::find(None)?);
+    let dir = dir.or_else(|| crate::game::known_dir(Some(&official))).context("请用 --dir 指定游戏文件夹")?;
+    let api = Api::new(official, settings.device)?;
+    let rt = tokio::runtime::Runtime::new()?;
+    rt.block_on(async {
+        let versions = api.versions().await?;
+        let Some(kind) = kind else {
+            println!("官方启动器  {}  {}", api.official.version(), api.official.base.display());
+            println!("游戏文件夹  {}", dir.display());
+            let state = match crate::game::installed(&dir) {
+                Some(v) => format!("{} ({})", v.version_name, v.version),
+                None if crate::game::begun(&dir) => "未完成的安装".into(),
+                None => "未安装".into(),
+            };
+            println!("已安装      {}", state);
+            if let Some(r) = &versions.released {
+                println!("最新版本    {} ({})，{}", r.version_name, r.version_code, fmt_bytes(r.package_size));
+                let start = api.start(&r.version_code).await?;
+                println!("启动参数    {} {}", start.launch_entry, start.launch_params);
+            }
+            println!("预下载      {}", versions.preload().map_or("无", |p| p.version_name.as_str()));
+            return Ok(());
+        };
+        // The window may be at work on the same folder.
+        if crate::instance::is_running() {
+            bail!("启动器的窗口已经打开，请在窗口里操作，或先退出它");
+        }
+        let task = Task::new(kind);
+        let share = Arc::new(Limit::default());
+        share.rate.store(limit as u64 * 1_048_576, Relaxed);
+        let begun = Instant::now();
+        let job = {
+            let (api, task, dir) = (api.clone(), task.clone(), dir.clone());
+            tokio::spawn(async move { crate::task::run(&api, &versions, &dir, conns, share, &task).await })
+        };
+        let (mut last, mut since) = (0, None);
+        while !job.is_finished() {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            let p = &task.progress;
+            match task.phase() {
+                Phase::Preparing => println!("准备中"),
+                Phase::Checking => println!("校验 {} / {}", fmt_bytes(task.checked.load(Relaxed)), fmt_bytes(task.to_check.load(Relaxed))),
+                Phase::Downloading => {
+                    let now = p.received.load(Relaxed);
+                    println!("下载 {} / {}  {} / {} 个文件  {}", fmt_bytes(p.done.load(Relaxed)), fmt_bytes(p.total.load(Relaxed)), p.files_done.load(Relaxed), p.files.load(Relaxed), fmt_speed(now - last));
+                    last = now;
+                    let started = *since.get_or_insert_with(Instant::now);
+                    if secs.is_some_and(|s| started.elapsed() >= Duration::from_secs(s)) {
+                        task.cancel.cancel();
+                    }
+                }
+                Phase::Finishing => println!("收尾"),
+            }
+        }
+        let outcome = job.await??;
+        if let Some(since) = since {
+            let took = since.elapsed().as_secs_f64();
+            println!("平均 {}（{:.0} 秒）", fmt_speed((task.progress.received.load(Relaxed) as f64 / took) as u64), took);
+        }
+        println!("{}，共 {:.0} 秒", if outcome == Outcome::Done { "完成" } else { "已暂停" }, begun.elapsed().as_secs_f64());
+        Ok(())
+    })
+}
