@@ -25,9 +25,13 @@ pub enum Kind {
     Repair,
     /// Fetch what the next version changes, beside the game.
     Preload,
+    /// Fetch the parts of the official launcher, see `parts`.
+    Parts,
 }
 
 impl Kind {
+    /// What is done to the game, and is gone on with after an update of the
+    /// launcher. The parts are seen to at every start as it is.
     pub const ALL: [Kind; 3] = [Kind::Install, Kind::Repair, Kind::Preload];
 
     /// As a command line has it.
@@ -36,6 +40,7 @@ impl Kind {
             Kind::Install => "install",
             Kind::Repair => "repair",
             Kind::Preload => "preload",
+            Kind::Parts => "parts",
         }
     }
 }
@@ -140,7 +145,7 @@ async fn index_of(api: &Api, game: &Path, release: &Release, cancel: &Cancellati
         hide(&dir);
         // Over several connections like everything else: 15 MB over one
         // took twenty seconds where it was measured.
-        let job = Job { name: tr("文件清单").into(), path: path.clone(), size: package.file_size, md5, remote: package.download_url };
+        let job = Job { name: tr("文件清单").into(), path: path.clone(), size: package.file_size, md5: Some(md5), remote: package.download_url };
         engine::run(vec![job], &release.hosts()?, 16, Default::default(), Default::default(), cancel.clone(), |_| {}).await?;
         if cancel.is_cancelled() {
             bail!(tr("已取消"));
@@ -214,7 +219,7 @@ fn missing(root: &Path, files: &[Entry], same: &HashSet<&str>, verified: &Verifi
 }
 
 fn jobs(root: &Path, files: Vec<Entry>) -> Vec<Job> {
-    let job = |f: Entry| Job { path: crate::util::safe_join(root, &f.name).expect("checked when the list was read"), name: f.name, size: f.size, md5: f.md5, remote: f.remote };
+    let job = |f: Entry| Job { path: crate::util::safe_join(root, &f.name).expect("checked when the list was read"), name: f.name, size: f.size, md5: Some(f.md5), remote: f.remote };
     files.into_iter().map(job).collect()
 }
 
@@ -336,7 +341,12 @@ pub async fn run(api: &Api, versions: &Versions, root: &Path, connections: usize
     let begun = std::time::Instant::now();
     let verified = Arc::new(verified);
     let notes = verified.clone();
-    let outcome = engine::run(jobs, &release.hosts()?, connections, limit, task.progress.clone(), task.cancel.clone(), move |job| notes.note(&job.name, &job.md5, &job.path)).await?;
+    let outcome = engine::run(jobs, &release.hosts()?, connections, limit, task.progress.clone(), task.cancel.clone(), move |job| {
+        if let Some(md5) = &job.md5 {
+            notes.note(&job.name, md5, &job.path);
+        }
+    })
+    .await?;
     let got = task.progress.received.load(Relaxed);
     crate::note!("{:?}: {} in {:.0} s ({:?})", task.kind, crate::util::fmt_bytes(got), begun.elapsed().as_secs_f64(), outcome);
     if outcome == Outcome::Done && task.kind == Kind::Preload {

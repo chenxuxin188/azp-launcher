@@ -295,6 +295,7 @@ dependencies = [
  "egui",
  "egui-winit",
  "find-msvc-tools",
+ "flate2",
  "image",
  "md-5",
  "memmap2",

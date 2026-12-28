@@ -76,6 +76,25 @@ impl Region {
         }
     }
 
+    /// What its website calls the game when it asks where the official
+    /// launcher's installer is. None where there is no such website.
+    pub fn site_game(self) -> Option<&'static str> {
+        match self {
+            Region::Cn => Some("35"),
+            Region::Bili => None,
+            Region::Tc => Some("43"),
+        }
+    }
+
+    /// Who signs its official launcher, as far as that is known.
+    pub fn maker(self) -> Option<&'static str> {
+        match self {
+            Region::Cn => Some("上海蛮奈网络科技有限公司"),
+            Region::Bili => None,
+            Region::Tc => Some("JIMI PTE. LTD."),
+        }
+    }
+
     /// Where its official launcher is to be had, as far as that is known.
     pub fn home(self) -> Option<&'static str> {
         match self {

@@ -2,13 +2,14 @@
 
 use crate::api::Api;
 use crate::engine::{Limit, Outcome};
-use crate::official::Official;
+use crate::official::{Missing, Official};
+use crate::parts;
 use crate::region::Region;
 use crate::settings::Settings;
 use crate::task::{Kind, Phase, Task};
 use crate::util::{fmt_bytes, fmt_speed};
 use anyhow::{bail, Context, Result};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -41,6 +42,45 @@ azp sign-update --exe <文件> --version <版本> [--prerelease] [--previous <�
 
 pub fn is_command(arg: &str) -> bool {
     matches!(arg, "status" | "install" | "repair" | "preload" | "quit" | "self-install" | "self-uninstall" | "self-update" | "new-update-key" | "sign-update" | "help" | "--help" | "-h")
+}
+
+/// The official launcher, or the parts of it, which are fetched if they are
+/// not there or there are newer ones.
+async fn official(region: Region, chosen: Option<&Path>, limit_mb: u32) -> Result<Official> {
+    let limit = Arc::new(Limit::default());
+    limit.rate.store(limit_mb as u64 * 1_048_576, Relaxed);
+    match Official::find(region, chosen) {
+        Ok(found) => {
+            let newer = found.is_only_parts() && match parts::renew(region, &found.version(), limit).await {
+                Ok(newer) => newer,
+                Err(e) => {
+                    crate::note!("no newer official parts: {:#}", e);
+                    false
+                }
+            };
+            if newer { Official::find(region, chosen) } else { Ok(found) }
+        }
+        Err(e) if e.is::<Missing>() && region.site_game().is_some() => {
+            let found = parts::look(region).await?;
+            println!("没有安装官方启动器，正在下载它的组件（{}）", found.version);
+            let task = Task::new(Kind::Parts);
+            let fetching = parts::fetch(region, &found, limit, &task);
+            tokio::pin!(fetching);
+            loop {
+                tokio::select! {
+                    done = &mut fetching => {
+                        done?;
+                        break;
+                    }
+                    _ = tokio::time::sleep(Duration::from_secs(1)) => {
+                        println!("下载 {} / {}", fmt_bytes(task.progress.done.load(Relaxed)), fmt_bytes(task.progress.total.load(Relaxed)));
+                    }
+                }
+            }
+            Official::find(region, chosen)
+        }
+        Err(e) => Err(e),
+    }
 }
 
 pub fn run(args: &[String]) -> Result<()> {
@@ -83,16 +123,21 @@ pub fn run(args: &[String]) -> Result<()> {
         }
     }
     let own = settings.own();
-    let official = Arc::new(Official::find(settings.region, own.official_dir.as_deref())?);
-    let dir = dir.or(own.game_dir).or_else(|| crate::game::known_dir(&official)).context("请用 --dir 指定游戏文件夹")?;
-    let api = Api::new(official, settings.device.clone())?;
     let rt = tokio::runtime::Runtime::new()?;
+    let official = Arc::new(rt.block_on(official(settings.region, own.official_dir.as_deref(), limit))?);
+    let dir = dir.or(own.game_dir).or_else(|| crate::game::known_dir(&official));
+    if kind.is_some() && dir.is_none() {
+        bail!("请用 --dir 指定游戏文件夹");
+    }
+    let dir = dir.unwrap_or_default();
+    let api = Api::new(official, settings.device.clone())?;
     rt.block_on(async {
         let versions = api.versions().await?;
         let Some(kind) = kind else {
             println!("区服        {}", settings.region.name());
-            println!("官方启动器  {}  {}", api.official.version(), api.official.base.display());
-            println!("游戏文件夹  {}", dir.display());
+            let what = if api.official.is_only_parts() { "官方组件  " } else { "官方启动器" };
+            println!("{}  {}  {}", what, api.official.version(), api.official.base.display());
+            println!("游戏文件夹  {}", if dir.as_os_str().is_empty() { "未选择".into() } else { dir.display().to_string() });
             let state = match crate::game::installed(&dir) {
                 Some(v) => format!("{} ({})", v.version_name, v.version),
                 None if crate::game::begun(&dir) => "未完成的安装".into(),

@@ -38,10 +38,11 @@ pub fn begun(game: &Path) -> bool {
     index_dir(game).is_dir()
 }
 
-/// Where the official launcher has the game, or would put it.
+/// Where the official launcher has the game, or would put it. Where only its
+/// parts are there it would put it nowhere, and the user is to say.
 pub fn known_dir(official: &Official) -> Option<PathBuf> {
     let noted = official.game_key().and_then(|key| crate::reg::Key::open(&key, false)).and_then(|k| k.get_string("Path")).filter(|p| !p.is_empty()).map(PathBuf::from);
-    Some(noted.unwrap_or_else(|| official.base.join(official.region.folder())))
+    noted.or_else(|| (!official.is_only_parts()).then(|| official.base.join(official.region.folder())))
 }
 
 /// Note the version as installed, where both launchers look for it.

@@ -6,8 +6,9 @@
 //! opening its window (Electron's Node mode), and `official_helper.js` has it
 //! sign a text or unpack a list. No key is kept in this launcher or shown by
 //! it, and an official launcher that signs differently after an update goes on
-//! working here. What this costs is that the official launcher has to stay
-//! installed; it need not run.
+//! working here. What this costs is that the official launcher has to be
+//! there. It need not run, and where it is not installed the few files this
+//! takes are fetched instead (`parts.rs`).
 
 use crate::i18n::tr;
 use crate::region::Region;
@@ -61,6 +62,18 @@ impl std::fmt::Display for WrongRegion {
 
 impl std::error::Error for WrongRegion {}
 
+/// There is no official launcher of this region, nor its parts.
+#[derive(Debug)]
+pub struct Missing(pub Region);
+
+impl std::fmt::Display for Missing {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", t!("没有找到{}的官方启动器。查询版本需要用到它自带的组件，请先安装它（安装后不必打开）。", self.0.name()))
+    }
+}
+
+impl std::error::Error for Missing {}
+
 /// `AzurPromilia_35_C000`: a name, the game's number and the channel.
 fn is_key(name: &str, region: Region) -> bool {
     name.to_lowercase().contains("promilia") && name.rsplit('_').next() == Some(region.channel()) && name.matches('_').count() >= 2
@@ -77,23 +90,27 @@ fn installed(region: Region) -> Option<(String, Option<PathBuf>)> {
     })
 }
 
-fn numbers(version: &str) -> Vec<u64> {
+pub fn numbers(version: &str) -> Vec<u64> {
     version.split('.').map(|part| part.parse().unwrap_or(0)).collect()
 }
 
 impl Official {
-    /// Look for it where its installer says it is, then in its default place.
+    /// Look for it where its installer says it is, then in its default place,
+    /// and then for the parts of it that this launcher has fetched itself.
+    /// PROMILIA_DEBUG_NO_OFFICIAL: as on a PC it is not installed on.
     pub fn find(region: Region, chosen: Option<&Path>) -> Result<Self> {
         let (key, dir) = installed(region).unzip();
         let key = key.or((region == Region::Cn).then(|| "AzurPromilia_35_C000".into()));
         let usual = (region == Region::Cn).then(|| PathBuf::from("C:\\AzurPromilia"));
-        let places = [chosen.map(Path::to_path_buf), dir.flatten(), usual];
+        let places = [chosen.map(Path::to_path_buf), dir.flatten(), usual, Some(crate::parts::base(region))];
+        let installed = if std::env::var_os("PROMILIA_DEBUG_NO_OFFICIAL").is_some() { 3 } else { 0 };
         places
             .into_iter()
+            .skip(installed)
             .flatten()
             .find_map(|base| Self::at(region, &base))
             .map(|found| Self { key, ..found })
-            .ok_or_else(|| anyhow!("{}", t!("没有找到{}的官方启动器。查询版本需要用到它自带的组件，请先安装它（安装后不必打开）。", region.name())))
+            .ok_or_else(|| Missing(region).into())
     }
 
     pub fn at(region: Region, base: &Path) -> Option<Self> {
@@ -104,6 +121,11 @@ impl Official {
             .filter(|e| whole(&e.path()))
             .max_by_key(|e| numbers(&e.file_name().to_string_lossy()))?;
         Some(Self { region, key: None, base: base.to_path_buf(), root: newest.path() })
+    }
+
+    /// Whether these are only the parts, fetched by this launcher.
+    pub fn is_only_parts(&self) -> bool {
+        self.base == crate::parts::base(self.region)
     }
 
     pub fn exe(&self) -> PathBuf {

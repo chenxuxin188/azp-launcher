@@ -560,6 +560,12 @@ impl Window {
                 (_, Some(kind), _) if kind != Kind::Preload => shared.begin(kind),
                 (_, _, Main::Retry) => shared.refresh(true),
                 (_, _, Main::Play) => shared.play(),
+                // Without an official launcher nobody has said yet where to.
+                _ if shared.game_dir().is_none() => {
+                    if shell::pick_folder(self.hwnd).is_some_and(|chosen| shared.settle(&chosen)) {
+                        shared.begin(Kind::Install);
+                    }
+                }
                 _ => shared.begin(Kind::Install),
             }
         }
@@ -612,7 +618,8 @@ impl Window {
             ui.painter().rect_filled(warn, 8, Color32::from_rgb(55, 45, 40));
             let title = if self.wrong_folder { tr("所选文件夹中没有官方启动器，请重新选择").into() } else { t!("未找到{}的官方启动器", before.region.name()) };
             label(ui, at(warn, 12.0, 7.0, 440.0, 22.0), &title, 14.0, WARNING);
-            label(ui, at(warn, 12.0, 30.0, 440.0, 22.0), tr("查询和下载游戏都要用到它，安装后无需打开。"), 13.0, TEXT);
+            let what = if before.region.site_game().is_some() { tr("回到主界面可以自动下载它的组件，也可以自己安装。") } else { tr("查询和下载游戏都要用到它，安装后无需打开。") };
+            label(ui, at(warn, 12.0, 30.0, 440.0, 22.0), what, 13.0, TEXT);
             if let Some(home) = before.region.home() {
                 if button(ui, at(warn, 460.0, 14.0, 100.0, 34.0), tr("前往官网"), Tone::Secondary, true).clicked() {
                     crate::game::open(home);
@@ -798,7 +805,7 @@ fn status(ui: &Ui, inner: Rect, main: Main, local: &app::Local, released: Option
     };
     let (state, color) = match paused {
         Some(Kind::Repair) => (tr("修复已暂停"), WARNING),
-        Some(Kind::Install) => (tr("下载已暂停"), WARNING),
+        Some(Kind::Install | Kind::Parts) => (tr("下载已暂停"), WARNING),
         _ => (state, color),
     };
     let row = inner.with_max_y(inner.top() + 24.0).shrink2(vec2(4.0, 0.0));
@@ -815,6 +822,7 @@ fn progress(ui: &Ui, inner: Rect, task: &Task, speed: u64) {
     let phase = task.phase();
     let p = &task.progress;
     let (name, detail) = match phase {
+        Phase::Preparing if task.kind == Kind::Parts => (tr("准备中"), tr("正在查询官方安装包…").into()),
         Phase::Preparing => (tr("准备中"), tr("正在获取文件清单…").into()),
         Phase::Checking => (tr("正在校验文件"), format!("{} / {}", fmt_bytes(task.checked.load(Relaxed)), fmt_bytes(task.to_check.load(Relaxed)))),
         Phase::Finishing => (tr("即将完成"), tr("正在整理文件…").into()),
@@ -823,6 +831,7 @@ fn progress(ui: &Ui, inner: Rect, task: &Task, speed: u64) {
                 Kind::Preload => tr("正在预下载"),
                 Kind::Repair => tr("正在修复"),
                 Kind::Install => tr("正在下载"),
+                Kind::Parts => tr("正在下载官方组件"),
             };
             (title, format!("{} / {}", fmt_bytes(p.done.load(Relaxed)), fmt_bytes(p.total.load(Relaxed))))
         }

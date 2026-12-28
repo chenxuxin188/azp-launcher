@@ -181,7 +181,8 @@ fn signed_text(query: &[(&str, &str)]) -> String {
     sorted.iter().map(|(k, v)| format!("{}={}", k, v)).collect::<Vec<_>>().join("&")
 }
 
-fn unwrap<T: DeserializeOwned>(mut body: serde_json::Value) -> Result<T> {
+/// What an answer of the services has to say.
+pub fn unwrap<T: DeserializeOwned>(mut body: serde_json::Value) -> Result<T> {
     if body.get("code").and_then(|c| c.as_i64()) != Some(0) {
         let why = ["msg", "error"].iter().find_map(|k| body.get(*k)?.as_str()).unwrap_or(tr("没有说明原因"));
         bail!("{}", t!("官方服务器拒绝了请求：{}", why));

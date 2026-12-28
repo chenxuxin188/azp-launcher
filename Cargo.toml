@@ -38,6 +38,9 @@ bytes = "1"
 
 # Checking files
 md-5 = "0.10"
+# Takes the parts out of the official installer. The reader of PNG pictures
+# brings it already, so no more code for it.
+flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 
 # Misc
 serde = { version = "1", features = ["derive"] }
@@ -69,6 +72,9 @@ windows-sys = { version = "0.59", features = [
     "Win32_Graphics_Gdi",
     "Win32_Security",
     "Win32_Security_Cryptography",
+    "Win32_Security_Cryptography_Catalog",
+    "Win32_Security_Cryptography_Sip",
+    "Win32_Security_WinTrust",
     "Win32_Storage_FileSystem",
     "Win32_System_Console",
     "Win32_System_Diagnostics_ToolHelp",

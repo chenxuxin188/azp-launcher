@@ -6,11 +6,13 @@ use crate::api::{Api, News, Release, Start, Versions};
 use crate::engine::{Limit, Outcome};
 use crate::game::{self, Version};
 use crate::i18n::tr;
-use crate::official::{Official, WrongRegion};
+use crate::official::{Missing, Official, WrongRegion};
+use crate::parts;
 use crate::region::Region;
 use crate::settings::Settings;
 use crate::shell::Waker;
 use crate::task::{Kind, Phase, Task};
+use anyhow::Context;
 use parking_lot::Mutex;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering::Relaxed};
@@ -19,6 +21,8 @@ use std::time::{Duration, Instant};
 
 /// How often the service is asked for a new version while the launcher runs.
 const LOOK_AGAIN: Duration = Duration::from_secs(3600);
+/// How often newer parts of the official launcher are looked for.
+const RENEW: Duration = Duration::from_secs(6 * 3600);
 
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct Local {
@@ -66,6 +70,9 @@ pub struct Shared {
     resume: Mutex<Option<Kind>>,
     pub limit: Arc<Limit>,
     pub official: Mutex<Option<Arc<Official>>>,
+    /// When newer parts of it were last looked for, and for which region.
+    renewed: Mutex<Option<(Region, Instant)>>,
+    renewing: AtomicBool,
     pub versions: Mutex<Option<Arc<Versions>>>,
     pub news: Mutex<Option<Arc<News>>>,
     pub asking: AtomicBool,
@@ -102,6 +109,8 @@ impl Shared {
             update: Default::default(),
             resume: Mutex::new(crate::own_update::to_resume(std::env::args())),
             official: Default::default(),
+            renewed: Default::default(),
+            renewing: Default::default(),
             versions: Default::default(),
             news: Default::default(),
             asking: Default::default(),
@@ -207,6 +216,96 @@ impl Shared {
         Api::new(official, device)
     }
 
+    /// `api`, once the parts of the official launcher have been fetched if it
+    /// is not installed. None: the user has stopped that.
+    async fn ready_api(self: &Arc<Self>) -> anyhow::Result<Option<Api>> {
+        let find = || {
+            let me = self.clone();
+            async move { tokio::task::spawn_blocking(move || me.api()).await? }
+        };
+        let missing = match find().await {
+            Err(e) if e.downcast_ref::<Missing>().is_some_and(|m| m.0.site_game().is_some()) => e,
+            found => return found.map(Some),
+        };
+        let region = missing.downcast_ref::<Missing>().unwrap().0;
+        let task = Task::new(Kind::Parts);
+        {
+            let mut slot = self.task.lock();
+            if slot.is_some() {
+                return Err(missing);
+            }
+            *slot = Some(task.clone());
+        }
+        *self.notice.lock() = None;
+        *self.paused.lock() = None;
+        self.speed.store(0, Relaxed);
+        crate::tray::task_started();
+        let ticker = self.rt.spawn(tick(self.clone(), task.clone()));
+        let found = tokio::select! {
+            found = parts::look(region) => Some(found),
+            _ = task.cancel.cancelled() => None,
+        };
+        let outcome = match found {
+            Some(Ok(found)) => parts::fetch(region, &found, self.limit.clone(), &task).await,
+            Some(Err(e)) => Err(e),
+            None => Ok(Outcome::Stopped),
+        };
+        ticker.abort();
+        *self.renewed.lock() = Some((region, Instant::now()));
+        *self.paused.lock() = matches!(outcome, Ok(Outcome::Stopped)).then_some(Kind::Parts);
+        *self.task.lock() = None;
+        self.repaint();
+        match outcome.context(tr("没能自动获取官方组件，可以稍后重试，或自己安装官方启动器"))? {
+            Outcome::Stopped => Ok(None),
+            Outcome::Done => find().await.map(Some),
+        }
+    }
+
+    /// Look for newer parts of the official launcher, where only those are in
+    /// use: an installed one sees to that itself. `refused`: the service has
+    /// just not answered these, which may be why.
+    fn renew_parts(self: &Arc<Self>, region: Region, have: String, refused: bool) {
+        let recent = self.renewed.lock().is_some_and(|(r, at)| r == region && at.elapsed() < RENEW);
+        if (recent && !refused) || self.renewing.swap(true, Relaxed) {
+            return;
+        }
+        *self.renewed.lock() = Some((region, Instant::now()));
+        let me = self.clone();
+        self.rt.spawn(async move {
+            let newer = parts::renew(region, &have, me.limit.clone()).await;
+            me.renewing.store(false, Relaxed);
+            match newer {
+                Ok(true) => {
+                    // The next question finds the new ones.
+                    let mut official = me.official.lock();
+                    if official.as_ref().is_some_and(|o| o.region == region) {
+                        *official = None;
+                    }
+                    drop(official);
+                    if refused {
+                        me.refresh(false);
+                    }
+                }
+                Ok(false) => {}
+                Err(e) => crate::note!("no newer official parts: {:#}", e),
+            }
+        });
+    }
+
+    /// The user wants the game in `chosen`. Returns whether it can go there.
+    pub fn settle(&self, chosen: &Path) -> bool {
+        let region = self.settings.lock().region;
+        let dir = place(region, chosen);
+        if let Some(other) = self.taken(&dir) {
+            self.tell(t!("{}的游戏已经在这个文件夹里，请为{}另选一个", other.name(), region.name()), true);
+            return false;
+        }
+        let mut s = self.settings.lock();
+        s.own_mut().game_dir = Some(dir);
+        s.save();
+        true
+    }
+
     /// Look at the game's folder, away from the interface.
     pub fn look(self: &Arc<Self>) {
         let me = self.clone();
@@ -247,8 +346,20 @@ impl Shared {
         let turn = *self.turn.lock();
         let me = self.clone();
         self.rt.spawn(async move {
-            let (finder, looker) = (me.clone(), me.clone());
-            let api = tokio::task::spawn_blocking(move || finder.api()).await.map_err(anyhow::Error::from).and_then(|api| api);
+            let api = match me.ready_api().await {
+                Ok(Some(api)) => Ok(api),
+                Ok(None) => {
+                    // Stopped by the user, who knows.
+                    if *me.turn.lock() == turn {
+                        me.asking.store(false, Relaxed);
+                    }
+                    me.look();
+                    return me.repaint();
+                }
+                Err(e) => Err(e),
+            };
+            let only_parts = api.as_ref().ok().map(|a| a.official.clone()).filter(|o| o.is_only_parts());
+            let looker = me.clone();
             // Beside the questions: it takes seconds while the game runs.
             let looked = tokio::task::spawn_blocking(move || looker.look_now());
             let answer = match api {
@@ -273,6 +384,9 @@ impl Shared {
                 Ok(())
             });
             let wrong = outcome.as_ref().is_err_and(|e| e.is::<WrongRegion>());
+            if let Some(parts) = only_parts {
+                me.renew_parts(parts.region, parts.version(), outcome.is_err());
+            }
             if wrong {
                 // The settings then ask for the right one.
                 *me.official.lock() = None;
@@ -300,6 +414,8 @@ impl Shared {
 
     /// Look around now and then for as long as the launcher runs.
     pub fn watch(self: &Arc<Self>) {
+        // Before anything is asked of the parts that are to stay.
+        parts::prune();
         self.refresh(false);
         self.check_update_if_due();
         let me = self.clone();
@@ -307,7 +423,8 @@ impl Shared {
             loop {
                 tokio::time::sleep(LOOK_AGAIN).await;
                 me.check_update_if_due();
-                if me.task.lock().is_none() {
+                // Nor is a download gone on with that the user has stopped.
+                if me.task.lock().is_none() && *me.paused.lock() != Some(Kind::Parts) {
                     me.refresh(false);
                 }
             }
@@ -315,6 +432,9 @@ impl Shared {
     }
 
     pub fn begin(self: &Arc<Self>, kind: Kind) {
+        if kind == Kind::Parts {
+            return self.refresh(true);
+        }
         let Some(versions) = self.versions.lock().clone() else { return self.refresh(true) };
         let Some(dir) = self.game_dir() else { return self.tell(tr("请先在设置里选择游戏文件夹"), true) };
         if self.playing.load(Relaxed) {
@@ -359,6 +479,7 @@ impl Shared {
                         Kind::Install => tr("游戏已安装到最新版本"),
                         Kind::Repair => tr("校验完成，游戏文件完整"),
                         Kind::Preload => tr("预下载完成，版本更新后会直接使用"),
+                        Kind::Parts => "", // Not begun here, see above.
                     },
                     false,
                 ),
@@ -399,8 +520,7 @@ impl Shared {
     }
 
     async fn play_now(self: &Arc<Self>, dir: PathBuf, have: Version) -> anyhow::Result<()> {
-        let finder = self.clone();
-        let api = tokio::task::spawn_blocking(move || finder.api()).await??;
+        let Some(api) = self.ready_api().await? else { return Ok(()) };
         let start = match api.start(&have.version).await {
             Ok(start) => {
                 let mut s = self.settings.lock();

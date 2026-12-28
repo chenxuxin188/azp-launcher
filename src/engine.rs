@@ -47,8 +47,18 @@ pub struct Job {
     pub name: String,
     pub path: PathBuf,
     pub size: u64,
-    pub md5: [u8; 16],
+    /// None where nobody says what it is: whoever asks for the file then has
+    /// another way to tell whether it is right.
+    pub md5: Option<[u8; 16]>,
     pub remote: String,
+}
+
+impl Job {
+    /// Tells the pieces of this file from those of another one that was to
+    /// go to the same place.
+    fn mark(&self) -> String {
+        crate::util::hex(&self.md5.unwrap_or_else(|| Md5::digest(&self.remote).into()))
+    }
 }
 
 /// The speed limit all connections share. 0: none.
@@ -240,7 +250,7 @@ fn left_over(job: &Job) -> HashSet<usize> {
     let whole = std::fs::metadata(&part).is_ok_and(|m| m.len() == job.size);
     let text = std::fs::read_to_string(&record).unwrap_or_default();
     let mut lines = text.lines();
-    if !whole || lines.next() != Some(&crate::util::hex(&job.md5)) {
+    if !whole || lines.next() != Some(&job.mark()) {
         return HashSet::new();
     }
     lines.filter_map(|l| l.parse().ok()).filter(|n| *n < pieces_of(job.size)).collect()
@@ -567,7 +577,7 @@ fn landed(run: &Run, piece: Piece, digest: Option<[u8; 16]>) {
         let path = beside(&file.job.path, ".~pl.seg");
         let fresh = file.left.load(Relaxed) == file.pieces();
         let noted = std::fs::OpenOptions::new().create(true).write(true).append(!fresh).truncate(fresh).open(&path).and_then(|mut f| {
-            let head = if fresh { format!("{}\n", crate::util::hex(&file.job.md5)) } else { String::new() };
+            let head = if fresh { format!("{}\n", file.job.mark()) } else { String::new() };
             f.write_all(format!("{}{}\n", head, piece.nth).as_bytes())
         });
         // Without the note the piece is fetched again after an
@@ -587,8 +597,9 @@ fn complete(run: &Run, file: Arc<Open>, digest: Option<[u8; 16]>) {
     let job = &file.job;
     let part = file.part();
     let digest = match digest {
-        Some(d) => Ok(d),
-        None => md5_of(&part, &run.stop, |_| {}),
+        _ if job.md5.is_none() => Ok(None),
+        Some(d) => Ok(Some(d)),
+        None => md5_of(&part, &run.stop, |_| {}).map(Some),
     };
     let digest = match digest {
         Ok(d) => d,

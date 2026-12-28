@@ -102,7 +102,7 @@ impl Case {
         for (i, size) in sizes.iter().enumerate() {
             let data = bytes(*size, i as u8);
             let remote = format!("t/f{}", i);
-            jobs.push(Job { name: format!("d{}\\f{}", i % 3, i), path: dir.join(format!("d{}", i % 3)).join(format!("f{}", i)), size: *size as u64, md5: Md5::digest(&data).into(), remote: remote.clone() });
+            jobs.push(Job { name: format!("d{}\\f{}", i % 3, i), path: dir.join(format!("d{}", i % 3)).join(format!("f{}", i)), size: *size as u64, md5: Some(Md5::digest(&data).into()), remote: remote.clone() });
             files.insert(remote, data);
         }
         Self { dir, files, jobs }
@@ -192,6 +192,26 @@ async fn a_stopped_download_goes_on_with_the_pieces_it_has() {
     assert_eq!(go(&case, &server, &Default::default(), CancellationToken::new()).await.unwrap(), Outcome::Done);
     case.right();
     assert_eq!(server.asked.lock()["t/f0"] - before, 10 - kept as u32);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_nobody_has_the_checksum_of_goes_on_as_well() {
+    let mut case = Case::new("unknown", &[9 * MB]);
+    case.jobs[0].md5 = None;
+    let job = &case.jobs[0];
+    let whole = &case.files["t/f0"];
+    std::fs::create_dir_all(job.path.parent().unwrap()).unwrap();
+    std::fs::write(beside(&job.path, ".~pl"), whole).unwrap();
+    // Of the same address, and then of another one.
+    for (remote, asked) in [("t/f0", 1), ("t/older", 3)] {
+        let mark = Job { remote: remote.into(), ..job.clone() }.mark();
+        std::fs::write(beside(&job.path, ".~pl"), whole).unwrap();
+        std::fs::write(beside(&job.path, ".~pl.seg"), format!("{}\n0\n2\n", mark)).unwrap();
+        let server = serve(case.files.clone(), |_, _| Spoil::No).await;
+        assert_eq!(go(&case, &server, &Default::default(), CancellationToken::new()).await.unwrap(), Outcome::Done);
+        case.right();
+        assert_eq!(server.asked.lock()["t/f0"], asked);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

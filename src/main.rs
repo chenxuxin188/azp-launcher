@@ -18,6 +18,7 @@ mod log;
 mod manifest;
 mod official;
 mod own_update;
+mod parts;
 #[allow(dead_code)] // Shared with hoyomi-launcher.
 mod reg;
 mod region;
@@ -25,6 +26,7 @@ mod settings;
 mod setup;
 #[allow(dead_code)] // Shared with hoyomi-launcher.
 mod shell;
+mod signer;
 mod task;
 mod texts;
 mod tray;
