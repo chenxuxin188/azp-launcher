@@ -1,5 +1,7 @@
 //! Installing, updating, checking and pre-downloading the game.
 
+use crate::t;
+use crate::i18n::tr;
 use crate::api::{Api, Release, Versions};
 use crate::engine::{self, Job, Limit, Outcome, Progress};
 use crate::game::{self, Version};
@@ -23,6 +25,19 @@ pub enum Kind {
     Repair,
     /// Fetch what the next version changes, beside the game.
     Preload,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 3] = [Kind::Install, Kind::Repair, Kind::Preload];
+
+    /// As a command line has it.
+    pub fn id(self) -> &'static str {
+        match self {
+            Kind::Install => "install",
+            Kind::Repair => "repair",
+            Kind::Preload => "preload",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -64,7 +79,6 @@ impl Task {
 /// still has that size and time need not be read again. In the folder the
 /// official launcher keeps its own records in and leaves others alone.
 struct Verified {
-    path: PathBuf,
     known: HashMap<String, (String, u64, u128)>,
     out: Mutex<Option<std::fs::File>>,
 }
@@ -93,7 +107,7 @@ impl Verified {
             }
         }
         let out = std::fs::OpenOptions::new().create(true).append(true).open(&path).ok();
-        Self { path, known, out: Mutex::new(out) }
+        Self { known, out: Mutex::new(out) }
     }
 
     fn has(&self, name: &str, md5: &str, now: (u64, u128)) -> bool {
@@ -113,23 +127,23 @@ impl Verified {
 /// name the official launcher gives it.
 async fn index_of(api: &Api, game: &Path, release: &Release, cancel: &CancellationToken) -> Result<Index> {
     if !crate::util::plain_name(&release.version_code, 64) {
-        bail!("服务器给出的版本号不正常：{}", release.version_code);
+        bail!("{}", t!("服务器给出的版本号不正常：{}", release.version_code));
     }
     let package = release.index()?.clone();
     let dir = game::index_dir(game);
     let path = dir.join(&release.version_code);
-    let md5 = crate::util::hex_to_md5(&package.file_md5).context("服务器给出的文件清单校验值不正常")?;
+    let md5 = crate::util::hex_to_md5(&package.file_md5).context(tr("服务器给出的文件清单校验值不正常"))?;
     let never = CancellationToken::new();
     let there = stamp(&path).is_some_and(|(size, _)| size == package.file_size);
     if !there || !engine::md5_of(&path, &never, |_| {}).is_ok_and(|d| d == md5) {
-        std::fs::create_dir_all(&dir).with_context(|| format!("无法创建文件夹 {}", dir.display()))?;
+        std::fs::create_dir_all(&dir).with_context(|| t!("无法创建文件夹 {}", dir.display()))?;
         hide(&dir);
         // Over several connections like everything else: 15 MB over one
         // took twenty seconds where it was measured.
-        let job = Job { name: "文件清单".into(), path: path.clone(), size: package.file_size, md5, remote: package.download_url };
+        let job = Job { name: tr("文件清单").into(), path: path.clone(), size: package.file_size, md5, remote: package.download_url };
         engine::run(vec![job], &release.hosts()?, 16, Default::default(), Default::default(), cancel.clone(), |_| {}).await?;
         if cancel.is_cancelled() {
-            bail!("已取消");
+            bail!(tr("已取消"));
         }
     }
     read_index(api, path).await
@@ -172,7 +186,9 @@ fn missing(root: &Path, files: &[Entry], same: &HashSet<&str>, verified: &Verifi
                             task.checked.fetch_add(file.size, Relaxed);
                             return true;
                         }
-                        let read = engine::md5_of(&path, &task.cancel, |n| drop(task.checked.fetch_add(n, Relaxed)));
+                        let read = engine::md5_of(&path, &task.cancel, |n| {
+                            task.checked.fetch_add(n, Relaxed);
+                        });
                         let right = read.is_ok_and(|d| d == file.md5);
                         if right {
                             verified.note(&file.name, &file.md5, &path);
@@ -197,22 +213,16 @@ fn missing(root: &Path, files: &[Entry], same: &HashSet<&str>, verified: &Verifi
     Ok(found.into_iter().map(|n| files[n].clone()).collect())
 }
 
-fn jobs(root: &Path, files: &[Entry]) -> Vec<Job> {
-    let job = |f: &Entry| Job {
-        name: f.name.clone(),
-        path: crate::util::safe_join(root, &f.name).expect("checked when the list was read"),
-        size: f.size,
-        md5: f.md5,
-        remote: f.remote.clone(),
-    };
-    files.iter().map(job).collect()
+fn jobs(root: &Path, files: Vec<Entry>) -> Vec<Job> {
+    let job = |f: Entry| Job { path: crate::util::safe_join(root, &f.name).expect("checked when the list was read"), name: f.name, size: f.size, md5: f.md5, remote: f.remote };
+    files.into_iter().map(job).collect()
 }
 
 fn room(root: &Path, jobs: &[Job]) -> Result<()> {
     // What is replaced makes room only once the new file is there.
     let wanted: u64 = jobs.iter().map(|j| j.size.saturating_sub(std::fs::metadata(&j.path).map_or(0, |m| m.len()))).sum::<u64>() + (1 << 30);
     match crate::util::disk_free(root) {
-        Some(free) if free < wanted => bail!("磁盘空间不足：还需要 {}，剩余 {}", crate::util::fmt_bytes(wanted), crate::util::fmt_bytes(free)),
+        Some(free) if free < wanted => bail!("{}", t!("磁盘空间不足：还需要 {}，剩余 {}", crate::util::fmt_bytes(wanted), crate::util::fmt_bytes(free))),
         _ => Ok(()),
     }
 }
@@ -257,15 +267,15 @@ fn clean(root: &Path, old: &Index, new: &Index) {
 /// `Stopped` when it was paused; running it again goes on from there.
 pub async fn run(api: &Api, versions: &Versions, root: &Path, connections: usize, limit: Arc<Limit>, task: &Arc<Task>) -> Result<Outcome> {
     if game::is_running(root) {
-        bail!("游戏正在运行，请先退出游戏");
+        bail!(tr("游戏正在运行，请先退出游戏"));
     }
-    let theirs = game::known_dir(Some(&api.official));
+    let theirs = game::known_dir(&api.official);
     if theirs.is_some_and(|d| crate::util::same_path(&d, root)) && api.official.is_running() {
-        bail!("官方启动器正在运行。它会删除并重新下载这边已经补好的文件，请先把它完全退出（包括右下角托盘图标）");
+        bail!(tr("官方启动器正在运行。它会删除并重新下载这边已经补好的文件，请先把它完全退出（包括右下角托盘图标）"));
     }
     let release = match task.kind {
-        Kind::Preload => versions.preload().context("现在没有可以预下载的版本")?,
-        _ => versions.released.as_ref().context("服务器没有给出当前版本")?,
+        Kind::Preload => versions.preload().context(tr("现在没有可以预下载的版本"))?,
+        _ => versions.released.as_ref().context(tr("服务器没有给出当前版本"))?,
     };
     let new = match index_of(api, root, release, &task.cancel).await {
         Err(_) if task.cancel.is_cancelled() => return Ok(Outcome::Stopped),
@@ -308,11 +318,16 @@ pub async fn run(api: &Api, versions: &Versions, root: &Path, connections: usize
         })
         .await??
     };
-    let (gone, verified) = plan;
+    let (gone, mut verified) = plan;
     if task.cancel.is_cancelled() {
         return Ok(Outcome::Stopped);
     }
-    let jobs = jobs(&target, &gone);
+    let jobs = jobs(&target, gone);
+    // The download may take hours, and there are forty thousand files: only
+    // what is still needed after it is kept.
+    verified.known = HashMap::new();
+    let mut new = Arc::try_unwrap(new).unwrap_or_else(|shared| (*shared).clone());
+    new.files.iter_mut().for_each(|f| f.remote = String::new());
     room(root, &jobs)?;
     let wanted: u64 = jobs.iter().map(|j| j.size).sum();
     crate::note!("{:?} {}: {} of {} files to fetch, {}", task.kind, release.version_code, jobs.len(), new.files.len(), crate::util::fmt_bytes(wanted));
@@ -333,32 +348,41 @@ pub async fn run(api: &Api, versions: &Versions, root: &Path, connections: usize
 
     *task.phase.lock() = Phase::Finishing;
     let (root, version) = (root.to_path_buf(), Version { version: release.version_code.clone(), version_name: release.version_name.clone() });
+    let official = api.official.clone();
     tokio::task::spawn_blocking(move || -> Result<()> {
-        for dir in &new.dirs {
-            if let Some(path) = crate::util::safe_join(&root, dir) {
-                let _ = std::fs::create_dir_all(path);
-            }
-        }
-        if let Some(old) = old.as_ref() {
-            clean(&root, old, &new);
-        }
-        game::set_installed(&root, &version)?;
-        if let Some(before) = before.filter(|b| b.version != version.version) {
-            let _ = std::fs::remove_file(game::index_dir(&root).join(before.version));
-        }
-        // What is left of it was not needed.
-        if ahead.is_dir() {
-            let _ = std::fs::remove_dir_all(&ahead);
-            let _ = std::fs::remove_dir(root.join("_pre_download")); // Only goes if it is empty.
-        }
-        for note in ["ahead", "preloaded"] {
-            let _ = std::fs::remove_file(game::index_dir(&root).join(format!("promilia-{}-{}.txt", note, version.version)));
-        }
-        crate::note!("{} is installed ({})", version.version, verified.path.display());
+        finish(&root, old.as_ref().as_ref(), &new, before.as_ref(), &version)?;
+        game::tell_official(&official, &root, &version);
+        crate::note!("{} is installed", version.version);
         Ok(())
     })
     .await??;
     Ok(Outcome::Done)
+}
+
+/// Every file is in place: make the folders that hold none, clear away what
+/// the version before had, and note the new one as installed.
+fn finish(root: &Path, old: Option<&Index>, new: &Index, before: Option<&Version>, version: &Version) -> Result<()> {
+    for path in new.dirs.iter().filter_map(|d| crate::util::safe_join(root, d)) {
+        let _ = std::fs::create_dir_all(path);
+    }
+    if let Some(old) = old {
+        clean(root, old, new);
+    }
+    game::set_installed(root, version)?;
+    let index = game::index_dir(root);
+    if let Some(before) = before.filter(|b| b.version != version.version) {
+        let _ = std::fs::remove_file(index.join(&before.version));
+    }
+    // What is left of a pre-download was not needed.
+    let ahead = root.join("_pre_download").join(&version.version);
+    if ahead.is_dir() {
+        let _ = std::fs::remove_dir_all(&ahead);
+        let _ = std::fs::remove_dir(root.join("_pre_download")); // Only goes if it is empty.
+    }
+    for note in ["ahead", "preloaded"] {
+        let _ = std::fs::remove_file(index.join(format!("promilia-{}-{}.txt", note, version.version)));
+    }
+    Ok(())
 }
 
 /// Whether everything the next version changes has been fetched: noted when

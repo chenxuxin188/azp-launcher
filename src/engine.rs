@@ -15,6 +15,8 @@
 //! The servers are reached at several addresses each. How fast each of them
 //! has been decides how often it is asked.
 
+use crate::t;
+use crate::i18n::tr;
 use crate::fsx::patiently;
 use anyhow::{anyhow, bail, Context, Result};
 use md5::{Digest, Md5};
@@ -34,7 +36,7 @@ const PIECE: u64 = 4 << 20;
 const LARGE: u64 = 8 << 20;
 const SMALL: u64 = 1 << 20;
 /// How much of a piece is gathered before it goes to the disk.
-const WRITE: usize = 512 << 10;
+const WRITE: usize = 128 << 10;
 /// Nothing at all came in for this long, over no connection: the line is
 /// down, and the download ends with that as its reason.
 const GIVE_UP: Duration = Duration::from_secs(120);
@@ -166,7 +168,7 @@ fn client() -> reqwest::ClientBuilder {
 async fn edges(hosts: &[String]) -> Result<Vec<Arc<Edge>>> {
     let mut found = Vec::new();
     for base in hosts {
-        let url = reqwest::Url::parse(base).with_context(|| format!("下载地址无法识别：{}", base))?;
+        let url = reqwest::Url::parse(base).with_context(|| t!("下载地址无法识别：{}", base))?;
         let (Some(host), Some(port)) = (url.host_str(), url.port_or_known_default()) else { continue };
         let looked = tokio::time::timeout(Duration::from_secs(8), tokio::net::lookup_host((host, port))).await;
         let all: Vec<SocketAddr> = looked.ok().and_then(|r| r.ok()).map(|a| a.collect()).unwrap_or_default();
@@ -181,7 +183,7 @@ async fn edges(hosts: &[String]) -> Result<Vec<Arc<Edge>>> {
         }
     }
     if found.is_empty() {
-        bail!("没有可用的下载服务器");
+        bail!(tr("没有可用的下载服务器"));
     }
     Ok(found)
 }
@@ -345,7 +347,7 @@ pub async fn run(
                 run.progress.stuck.store(quiet > Duration::from_secs(5), Relaxed);
                 if quiet > GIVE_UP {
                     let why = run.trouble.lock().clone();
-                    run.fail(anyhow!("网络中断，连续两分钟没有收到数据（{}）。已下载的部分都保留着，恢复网络后可以继续。", why));
+                    run.fail(anyhow!("{}", t!("网络中断，连续两分钟没有收到数据（{}）。已下载的部分都保留着，恢复网络后可以继续。", why)));
                 }
             }
         }
@@ -361,7 +363,7 @@ pub async fn run(
     match run.files_left.load(Relaxed) {
         0 => Ok(Outcome::Done),
         _ if cancel.is_cancelled() => Ok(Outcome::Stopped),
-        n => bail!("下载提前结束，还有 {} 个文件", n),
+        n => bail!("{}", t!("下载提前结束，还有 {} 个文件", n)),
     }
 }
 
@@ -371,7 +373,7 @@ type Prepared = (VecDeque<Piece>, VecDeque<Piece>, Vec<Arc<Open>>, usize);
 fn prepare(jobs: Vec<Job>, progress: &Progress) -> Result<Prepared> {
     let folders: HashSet<&Path> = jobs.iter().filter_map(|j| j.path.parent()).collect();
     for folder in folders {
-        std::fs::create_dir_all(folder).with_context(|| format!("无法创建文件夹 {}", folder.display()))?;
+        std::fs::create_dir_all(folder).with_context(|| t!("无法创建文件夹 {}", folder.display()))?;
     }
     let count = jobs.len();
     let (mut large, mut small, mut whole) = (VecDeque::new(), VecDeque::new(), Vec::new());
@@ -431,7 +433,7 @@ async fn work(run: Arc<Run>, me: usize) {
                         piece.tries += 1;
                         // Tries only count while the line works for others.
                         if piece.tries >= 12 && run.quiet() < Duration::from_secs(5) {
-                            return run.fail(anyhow!("{} 下载失败：{}", piece.file.job.name, e));
+                            return run.fail(anyhow!("{}", t!("{} 下载失败：{}", piece.file.job.name, e)));
                         }
                         let pause = Duration::from_millis(200 << piece.tries.min(4));
                         run.put(piece);
@@ -477,10 +479,10 @@ async fn fetch(run: &Arc<Run>, piece: &Piece, edge: &Edge, counted: &AtomicU64) 
     let mut response = request.send().await.map_err(net)?;
     let wanted = if whole { 200 } else { 206 };
     if response.status().as_u16() != wanted {
-        return Err(Trouble::Net(format!("服务器返回 {}", response.status().as_u16())));
+        return Err(Trouble::Net(t!("服务器返回 {}", response.status().as_u16())));
     }
     if response.content_length().is_some_and(|n| n != len) {
-        return Err(Trouble::Net("服务器给出的大小不对".into()));
+        return Err(Trouble::Net(tr("服务器给出的大小不对").into()));
     }
 
     let mut hasher = whole.then(Md5::new);
@@ -491,7 +493,7 @@ async fn fetch(run: &Arc<Run>, piece: &Piece, edge: &Edge, counted: &AtomicU64) 
         let chunk = response.chunk().await.map_err(net)?;
         if let Some(chunk) = &chunk {
             if at + (buffer.len() + chunk.len()) as u64 > end {
-                return Err(Trouble::Net("服务器给出的内容过长".into()));
+                return Err(Trouble::Net(tr("服务器给出的内容过长").into()));
             }
             run.limit.take(chunk.len()).await;
             run.heard.store(run.begun.elapsed().as_millis() as u64, Relaxed);
@@ -506,7 +508,7 @@ async fn fetch(run: &Arc<Run>, piece: &Piece, edge: &Edge, counted: &AtomicU64) 
         if second.0.elapsed() > Duration::from_secs(10) {
             let speed = second.1 as f64 / second.0.elapsed().as_secs_f64();
             if run.limit.rate.load(Relaxed) == 0 && speed < 32.0 * 1024.0 && *edge.speed.lock() > speed * 8.0 {
-                return Err(Trouble::Net("连接过慢".into()));
+                return Err(Trouble::Net(tr("连接过慢").into()));
             }
             second = (Instant::now(), 0);
         }
@@ -530,7 +532,7 @@ async fn fetch(run: &Arc<Run>, piece: &Piece, edge: &Edge, counted: &AtomicU64) 
         }
     }
     if at != end {
-        return Err(Trouble::Net("连接提前断开".into()));
+        return Err(Trouble::Net(tr("连接提前断开").into()));
     }
     Ok(hasher.map(|h| h.finalize().into()))
 }
@@ -538,7 +540,7 @@ async fn fetch(run: &Arc<Run>, piece: &Piece, edge: &Edge, counted: &AtomicU64) 
 /// The innermost cause, which is the one that says something, and no address.
 fn plain(e: &reqwest::Error) -> String {
     if e.is_timeout() {
-        return "连接超时".into();
+        return tr("连接超时").into();
     }
     let mut cause: &dyn std::error::Error = e;
     while let Some(inner) = cause.source() {
@@ -549,10 +551,10 @@ fn plain(e: &reqwest::Error) -> String {
 
 fn disk_error(name: &str, e: std::io::Error) -> anyhow::Error {
     match e.raw_os_error() {
-        Some(112 | 39) => anyhow!("磁盘空间不足"),
-        Some(5) => anyhow!("没有权限写入 {}，请检查文件夹权限，或关闭占用它的程序", name),
-        Some(32 | 33) => anyhow!("{} 正被其他程序占用", name),
-        _ => anyhow!("写入 {} 失败：{}", name, e),
+        Some(112 | 39) => anyhow!(tr("磁盘空间不足")),
+        Some(5) => anyhow!("{}", t!("没有权限写入 {}，请检查文件夹权限，或关闭占用它的程序", name)),
+        Some(32 | 33) => anyhow!("{}", t!("{} 正被其他程序占用", name)),
+        _ => anyhow!("{}", t!("写入 {} 失败：{}", name, e)),
     }
 }
 
@@ -600,7 +602,7 @@ fn complete(run: &Run, file: Arc<Open>, digest: Option<[u8; 16]>) {
         let times = file.wrong.fetch_add(1, Relaxed) + 1;
         crate::note!("{} came out wrong ({} times)", job.name, times);
         if times >= 4 {
-            return run.fail(anyhow!("{} 多次下载后校验仍不通过", job.name));
+            return run.fail(anyhow!("{}", t!("{} 多次下载后校验仍不通过", job.name)));
         }
         file.left.store(file.pieces(), Relaxed);
         for nth in 0..file.pieces() {

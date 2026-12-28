@@ -1,14 +1,15 @@
 //! The official launcher's service: which version is current, what it is
 //! made of, how the game is started, and the news.
 
+use crate::i18n::tr;
 use crate::official::Official;
+use crate::t;
 use anyhow::{anyhow, bail, Context, Result};
 use serde::{de::DeserializeOwned, Deserialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
-const BASES: [&str; 2] = ["https://api-grp.manjuu.com", "https://api-grp-l2.manjuu.com"];
 /// The kind of package that lists the game's files one by one (the other is
 /// one archive in pieces, which needs twice the room).
 const BY_FILE: u32 = 2;
@@ -35,13 +36,13 @@ pub struct Release {
 impl Release {
     pub fn index(&self) -> Result<&Package> {
         let found = self.game_package_list.iter().find(|p| p.package_type == BY_FILE && !p.download_url.is_empty());
-        found.ok_or_else(|| anyhow!("服务器没有给出逐文件的清单"))
+        found.ok_or_else(|| anyhow!(tr("服务器没有给出逐文件的清单")))
     }
 
     pub fn hosts(&self) -> Result<Vec<String>> {
         let hosts: Vec<String> = self.domain_list.iter().filter(|d| d.starts_with("https://")).map(|d| format!("{}/", d.trim_end_matches('/'))).collect();
         if hosts.is_empty() {
-            bail!("服务器没有给出下载地址");
+            bail!(tr("服务器没有给出下载地址"));
         }
         Ok(hosts)
     }
@@ -127,10 +128,12 @@ impl Api {
     }
 
     async fn get<T: DeserializeOwned>(&self, call: Call<'_>) -> Result<T> {
-        let mut last = anyhow!("没有可用的服务器");
-        for base in BASES.iter().chain(&BASES) {
+        let mut last = anyhow!(tr("没有可用的服务器"));
+        let bases = self.official.region.bases();
+        for base in bases.iter().chain(&bases) {
             match self.once(base, &call).await {
                 Ok(value) => return Ok(value),
+                Err(e) if e.is::<crate::official::WrongRegion>() => return Err(e),
                 Err(e) => last = e,
             }
         }
@@ -144,6 +147,7 @@ impl Api {
         let signed = tokio::task::spawn_blocking(move || official.sign(&[text])).await??;
         let query: Vec<(&str, &str)> = call.1.iter().map(|(k, v)| (*k, if *v == "{launcherId}" { signed.launcher_id.as_str() } else { v })).collect();
         let version = self.official.version();
+        let origin = self.official.origin();
         let trace = crate::util::random_id().replace('-', "");
         let response = self
             .http
@@ -156,16 +160,16 @@ impl Api {
             .header("grp-app-id", &signed.app_id)
             .header("grp-platform", "Launcher")
             .header("grp-channel-code", &signed.channel_code)
-            .header("grp-sub-channel-code", "SC000")
+            .header("grp-sub-channel-code", origin.get("sub_channel_code").and_then(|v| v.as_str()).unwrap_or("SC000"))
             .header("sdk-version", &version)
             .header("channel-sdk-version", &version)
             .header("grp-launcher-version-code", &version)
             .header("grp-client-info", "{}")
-            .header("lang", "zh-Hans")
+            .header("lang", self.official.region.lang())
             .send()
             .await
-            .context("连接不上官方服务器")?;
-        let body: serde_json::Value = response.json().await.context("官方服务器的回答无法识别")?;
+            .context(tr("连接不上官方服务器"))?;
+        let body: serde_json::Value = response.json().await.context(tr("官方服务器的回答无法识别"))?;
         unwrap(body)
     }
 }
@@ -179,10 +183,10 @@ fn signed_text(query: &[(&str, &str)]) -> String {
 
 fn unwrap<T: DeserializeOwned>(mut body: serde_json::Value) -> Result<T> {
     if body.get("code").and_then(|c| c.as_i64()) != Some(0) {
-        let why = ["msg", "error"].iter().find_map(|k| body.get(*k)?.as_str()).unwrap_or("没有说明原因");
-        bail!("官方服务器拒绝了请求：{}", why);
+        let why = ["msg", "error"].iter().find_map(|k| body.get(*k)?.as_str()).unwrap_or(tr("没有说明原因"));
+        bail!("{}", t!("官方服务器拒绝了请求：{}", why));
     }
-    serde_json::from_value(body["data"].take()).context("官方服务器的回答无法识别")
+    serde_json::from_value(body["data"].take()).context(tr("官方服务器的回答无法识别"))
 }
 
 #[cfg(test)]

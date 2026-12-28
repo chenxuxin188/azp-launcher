@@ -286,6 +286,33 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
+name = "azp-launcher"
+version = "0.3.0-beta"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "dirs",
+ "egui",
+ "egui-winit",
+ "find-msvc-tools",
+ "image",
+ "md-5",
+ "memmap2",
+ "parking_lot",
+ "reqwest",
+ "rfd",
+ "ring",
+ "rustls",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "windows",
+ "windows-sys 0.59.0",
+ "winit",
+]
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2034,31 +2061,6 @@ name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
-
-[[package]]
-name = "promilia-launcher"
-version = "0.1.0-beta"
-dependencies = [
- "anyhow",
- "bytes",
- "dirs",
- "egui",
- "egui-winit",
- "find-msvc-tools",
- "image",
- "md-5",
- "parking_lot",
- "reqwest",
- "rfd",
- "rustls",
- "serde",
- "serde_json",
- "tokio",
- "tokio-util",
- "windows",
- "windows-sys 0.59.0",
- "winit",
-]
 
 [[package]]
 name = "pxfm"

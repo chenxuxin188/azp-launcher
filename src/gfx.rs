@@ -49,11 +49,6 @@ struct Draw {
     base_vertex: i32,
 }
 
-/// A device handle that may cross to the video decoder's thread: the device
-/// itself is free-threaded, and is switched to multithread protection below.
-pub struct SharedDevice(pub ID3D11Device);
-unsafe impl Send for SharedDevice {}
-
 pub struct Gfx {
     device: ID3D11Device,
     context: ID3D11DeviceContext,
@@ -75,16 +70,12 @@ pub struct Gfx {
     vertices: Option<(ID3D11Buffer, usize)>,
     indices: Option<(ID3D11Buffer, usize)>,
     textures: HashMap<TextureId, Texture>,
-    next_user: u64,
     /// When to have the device finish what it was asked to release: see `settle`.
     settle_at: Vec<Instant>,
     /// The last frame laid out, kept so that it can be drawn again as it is
     /// (see `draw`) when only the video behind it has moved on.
     draws: Vec<Draw>,
     screen: [f32; 2],
-    /// Whether the device decodes VP9 video itself: asked once, when the
-    /// device is made. See `decodes_vp9`.
-    vp9: bool,
     /// Whether the device is Windows' software renderer.
     software: bool,
 }
@@ -123,49 +114,6 @@ pub fn card_there() -> bool {
     create_device(D3D_DRIVER_TYPE_HARDWARE, D3D11_CREATE_DEVICE_BGRA_SUPPORT).is_some_and(|(device, _)| !is_software(&device))
 }
 
-/// Whether a device that offers these decoder profiles decodes the videos
-/// of the wallpapers, which are VP9 with eight bits a channel (profile 0).
-/// The ten-bit profile alone would not do for them.
-fn has_vp9(mut profiles: impl Iterator<Item = windows::core::GUID>) -> bool {
-    profiles.any(|p| p == D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0)
-}
-
-/// Whether `device` decodes VP9 video itself. `software`: it is Windows'
-/// software renderer, which decodes nothing. A device that will not say
-/// what it decodes counts as one that cannot.
-fn decodes_vp9(device: &ID3D11Device, software: bool) -> bool {
-    use std::sync::atomic::{AtomicU8, Ordering};
-    // PROMILIA_DEBUG_VP9=1 or 0: as on a card that can, or one that cannot
-    // (testing what the wallpaper does on each).
-    let pretended = std::env::var("PROMILIA_DEBUG_VP9").ok().map(|v| v == "1");
-    let (profiles, found) = match (software, device.cast::<ID3D11VideoDevice>()) {
-        (false, Ok(video)) => unsafe {
-            let count = video.GetVideoDecoderProfileCount();
-            (count, has_vp9((0..count).filter_map(|i| video.GetVideoDecoderProfile(i).ok())))
-        },
-        _ => (0, false),
-    };
-    let answer = pretended.unwrap_or(found);
-    // In the log once, and again only if it changes (another card took
-    // over): the device is made anew each time the window comes back.
-    static SAID: AtomicU8 = AtomicU8::new(0);
-    if SAID.swap(1 + answer as u8, Ordering::Relaxed) != 1 + answer as u8 {
-        let card = unsafe { device.cast::<IDXGIDevice>().and_then(|d| d.GetAdapter()).and_then(|a| a.GetDesc()) }
-            .map(|d| String::from_utf16_lossy(&d.Description).trim_end_matches('\0').to_string())
-            .unwrap_or_default();
-        crate::note!(
-            "graphics: {}{}; {} video decoder profiles, VP9 among them: {}{}; video wallpapers {}",
-            if card.is_empty() { "unnamed device" } else { &card },
-            if software { " (software renderer)" } else { "" },
-            profiles,
-            if found { "yes" } else { "no" },
-            pretended.map_or(String::new(), |p| format!(" (PROMILIA_DEBUG_VP9 says {})", if p { "yes" } else { "no" })),
-            if answer { "can play" } else { "stay still pictures" },
-        );
-    }
-    answer
-}
-
 impl Gfx {
     /// A device and a swap chain for the window `hwnd`, `size` pixels large.
     /// `card`: not the software renderer where there is a graphics card, as
@@ -181,7 +129,6 @@ impl Gfx {
             .or_else(|| create_device(D3D_DRIVER_TYPE_WARP, D3D11_CREATE_DEVICE_BGRA_SUPPORT))
             .ok_or_else(|| anyhow!("Direct3D 11 is not available on this computer"))?;
         let software = is_software(&device);
-        let vp9 = decodes_vp9(&device, software);
         unsafe {
             let lock: ID3D11Multithread = device.cast()?;
             let _ = lock.SetMultithreadProtected(true);
@@ -318,11 +265,9 @@ impl Gfx {
                 vertices: None,
                 indices: None,
                 textures: HashMap::new(),
-                next_user: 0,
                 settle_at: Vec::new(),
                 draws: Vec::new(),
                 screen: [1.0, 1.0],
-                vp9,
                 software,
             };
             me.size = [desc.Width, desc.Height];
@@ -355,18 +300,6 @@ impl Gfx {
             self.size = size;
             self.make_target()
         }
-    }
-
-    /// The device, for the video decoder to work on.
-    pub fn device(&self) -> SharedDevice {
-        SharedDevice(self.device.clone())
-    }
-
-    /// Whether the device decodes VP9 video itself, as the video wallpaper
-    /// needs it to: where it does not, Windows would decode on the
-    /// processor without a word, at the cost of half a core.
-    pub fn decodes_vp9(&self) -> bool {
-        self.vp9
     }
 
     /// Whether it is Windows' software renderer that draws: on the processor,
@@ -492,75 +425,6 @@ impl Gfx {
             self.settle_at.remove(0);
         }
         unsafe { self.context.Flush() };
-    }
-
-    /// A texture of our own, outside egui's bookkeeping, that video frames
-    /// are copied into. `like` is a decoder texture whose size and pixel
-    /// format it takes; without one it is `size` large and takes the pixels
-    /// that `upload` gives it.
-    pub fn video_texture(&mut self, like: Option<&ID3D11Texture2D>, size: [usize; 2]) -> Result<TextureId> {
-        unsafe {
-            let (size, format) = match like {
-                Some(source) => {
-                    let mut desc = D3D11_TEXTURE2D_DESC::default();
-                    source.GetDesc(&mut desc);
-                    ([desc.Width as usize, desc.Height as usize], desc.Format)
-                }
-                None => (size, DXGI_FORMAT_R8G8B8A8_UNORM),
-            };
-            let texture = self.create_texture(size, format, None)?;
-            let view = self.view_of(&texture)?;
-            let id = TextureId::User(self.next_user);
-            self.next_user += 1;
-            self.textures.insert(
-                id,
-                Texture {
-                    texture,
-                    view,
-                    size,
-                    nearest: false,
-                    opaque: true,
-                },
-            );
-            Ok(id)
-        }
-    }
-
-    pub fn texture_size(&self, id: TextureId) -> Option<[usize; 2]> {
-        self.textures.get(&id).map(|t| t.size)
-    }
-
-    /// Whether `source` can be copied into the texture `id` as it is.
-    pub fn matches(&self, id: TextureId, source: &ID3D11Texture2D) -> bool {
-        let Some(t) = self.textures.get(&id) else { return false };
-        unsafe {
-            let (mut a, mut b) = (D3D11_TEXTURE2D_DESC::default(), D3D11_TEXTURE2D_DESC::default());
-            t.texture.GetDesc(&mut a);
-            source.GetDesc(&mut b);
-            a.Width == b.Width && a.Height == b.Height && a.Format == b.Format
-        }
-    }
-
-    /// Copy a decoded frame into the texture `id`, on the graphics card.
-    pub fn copy_frame(&self, id: TextureId, source: &ID3D11Texture2D, subresource: u32) {
-        if let Some(t) = self.textures.get(&id) {
-            unsafe {
-                self.context
-                    .CopySubresourceRegion(&t.texture, 0, 0, 0, 0, source, subresource, None);
-            }
-        }
-    }
-
-    /// Replace the pixels of the texture `id` (frames decoded in software).
-    pub fn upload(&self, id: TextureId, pixels: &[egui::Color32]) {
-        if let Some(t) = self.textures.get(&id) {
-            if pixels.len() == t.size[0] * t.size[1] {
-                unsafe {
-                    self.context
-                        .UpdateSubresource(&t.texture, 0, None, pixels.as_ptr() as _, (t.size[0] * 4) as u32, 0);
-                }
-            }
-        }
     }
 
     // --------------------------------------------------------------- drawing
@@ -713,20 +577,5 @@ impl Gfx {
             let shown = self.chain.Present(1, DXGI_PRESENT(0));
             shown != DXGI_ERROR_DEVICE_REMOVED && shown != DXGI_ERROR_DEVICE_RESET
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn only_a_card_with_the_eight_bit_vp9_profile_plays_the_videos() {
-        let old_card = [D3D11_DECODER_PROFILE_MPEG2_VLD, D3D11_DECODER_PROFILE_H264_VLD_NOFGT, D3D11_DECODER_PROFILE_HEVC_VLD_MAIN];
-        assert!(!has_vp9(old_card.into_iter()));
-        assert!(!has_vp9(std::iter::empty()), "a device that lists nothing");
-        assert!(!has_vp9([D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2].into_iter()), "ten bits only");
-        assert!(has_vp9(old_card.into_iter().chain([D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0])));
-        assert!(has_vp9([D3D11_DECODER_PROFILE_VP9_VLD_10BIT_PROFILE2, D3D11_DECODER_PROFILE_VP9_VLD_PROFILE0].into_iter()));
     }
 }

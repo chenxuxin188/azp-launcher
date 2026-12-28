@@ -3,6 +3,7 @@
 //! One line each: `number,size,md5,path,address,`; folders have no address.
 //! The first line gives how many lines, files and folders there are.
 
+use crate::t;
 use crate::util::{hex_to_md5, safe_join};
 use anyhow::{bail, Result};
 use std::path::Path;
@@ -24,10 +25,6 @@ pub struct Index {
 }
 
 impl Index {
-    pub fn total(&self) -> u64 {
-        self.files.iter().map(|f| f.size).sum()
-    }
-
     /// A list that is cut short, or that names a place outside the game's
     /// folder, is refused as a whole.
     pub fn parse(text: &str) -> Result<Self> {
@@ -49,18 +46,18 @@ impl Index {
                 [_, size, md5, name, remote] => {
                     check_name(name)?;
                     let (Ok(size), Some(md5)) = (size.parse(), hex_to_md5(md5)) else {
-                        bail!("文件清单有一行无法识别：{}", line);
+                        bail!("{}", t!("文件清单有一行无法识别：{}", line));
                     };
                     if remote.is_empty() || remote.contains("://") || remote.starts_with('/') || remote.split('/').any(|p| p == "..") {
-                        bail!("文件清单里的下载地址不正常：{}", remote);
+                        bail!("{}", t!("文件清单里的下载地址不正常：{}", remote));
                     }
                     index.files.push(Entry { name: name.to_string(), size, md5, remote: remote.to_string() });
                 }
-                _ => bail!("文件清单有一行无法识别：{}", line),
+                _ => bail!("{}", t!("文件清单有一行无法识别：{}", line)),
             }
         }
         if index.files.is_empty() || promised.is_some_and(|n| n != index.files.len()) {
-            bail!("文件清单不完整（{} 个文件，应有 {}）", index.files.len(), promised.unwrap_or(0));
+            bail!("{}", t!("文件清单不完整（{} 个文件，应有 {}）", index.files.len(), promised.unwrap_or(0)));
         }
         Ok(index)
     }
@@ -69,7 +66,7 @@ impl Index {
 fn check_name(name: &str) -> Result<()> {
     match safe_join(Path::new("C:\\g"), name) {
         Some(_) => Ok(()),
-        None => bail!("文件清单里的路径不正常：{}", name),
+        None => bail!("{}", t!("文件清单里的路径不正常：{}", name)),
     }
 }
 
@@ -86,7 +83,7 @@ mod tests {
         assert_eq!(index.files.len(), 2);
         assert_eq!(index.files[0].name, "Data\\a.r");
         assert_eq!(index.files[1].remote, "x/b.dll");
-        assert_eq!(index.total(), 12);
+        assert_eq!(index.files.iter().map(|f| f.size).sum::<u64>(), 12);
     }
 
     #[test]

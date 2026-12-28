@@ -3,6 +3,7 @@
 use crate::api::Api;
 use crate::engine::{Limit, Outcome};
 use crate::official::Official;
+use crate::region::Region;
 use crate::settings::Settings;
 use crate::task::{Kind, Phase, Task};
 use crate::util::{fmt_bytes, fmt_speed};
@@ -13,28 +14,48 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 pub const HELP: &str = "\
-Promilia Launcher
+AZP Launcher
 
-promilia                     打开窗口
-promilia status              显示已安装的版本和服务器上的版本
-promilia install [选项]      安装、继续安装或更新
-promilia repair  [选项]      校验全部文件并重新下载有问题的
-promilia preload [选项]      预下载下一个版本
-promilia help                显示这些说明
+azp                     打开窗口
+azp status  [选项]      显示已安装的版本和服务器上的版本
+azp install [选项]      安装、继续安装或更新
+azp repair  [选项]      校验全部文件并重新下载有问题的
+azp preload [选项]      预下载下一个版本
+azp quit                让正在运行的启动器退出（下载进度会保留）
+azp self-install <文件夹> [--no-shortcuts]   不经过安装窗口直接安装启动器
+azp self-update [--check]   更新启动器；--check 只查询不更新
+azp self-uninstall      卸载启动器（保留游戏和设置）
+azp help                显示这些说明
 
 选项：
+  --region <区服>   cn 国服、bili B 服、tc 台服（默认：设置里的）
   --dir <文件夹>    游戏文件夹（默认：已知的那个）
   --conns <数量>    连接数，4-128（默认：设置里的）
   --limit <MB/s>    限速，0 为不限
   --secs <秒>       到时间后暂停
+
+发布启动器用（见 VERSIONING.md）：
+azp new-update-key --key <私钥文件> [--pub update-key.pub]
+azp sign-update --exe <文件> --version <版本> [--prerelease] [--previous <清单>] --out <文件>
 ";
 
 pub fn is_command(arg: &str) -> bool {
-    matches!(arg, "status" | "install" | "repair" | "preload" | "help" | "--help" | "-h")
+    matches!(arg, "status" | "install" | "repair" | "preload" | "quit" | "self-install" | "self-uninstall" | "self-update" | "new-update-key" | "sign-update" | "help" | "--help" | "-h")
 }
 
 pub fn run(args: &[String]) -> Result<()> {
     let kind = match args[0].as_str() {
+        "self-install" => return crate::setup::cli(&args[1..]),
+        "self-uninstall" => return crate::setup::uninstall_cli(&args[1..]),
+        "self-update" => return crate::update::cli(&args[1..]),
+        "new-update-key" => return crate::manifest::new_key_cli(&args[1..]),
+        "sign-update" => return crate::manifest::sign_cli(&args[1..]),
+        "quit" => {
+            if !crate::instance::quit_running(Duration::from_secs(10)) {
+                bail!("启动器没有在 10 秒内退出");
+            }
+            return Ok(());
+        }
         "status" => None,
         "install" => Some(Kind::Install),
         "repair" => Some(Kind::Repair),
@@ -44,13 +65,16 @@ pub fn run(args: &[String]) -> Result<()> {
             return Ok(());
         }
     };
+    // These commands are described in this language only.
+    crate::i18n::set(crate::i18n::Lang::Hans);
     crate::log::start();
-    let settings = Settings::load();
-    let (mut dir, mut conns, mut limit, mut secs) = (settings.game_dir.clone(), settings.connections, settings.limit_mb, None);
+    let mut settings = Settings::load();
+    let (mut dir, mut conns, mut limit, mut secs) = (None, settings.connections, settings.limit_mb, None);
     let mut rest = args[1..].iter();
     while let Some(name) = rest.next() {
         let value = rest.next().with_context(|| format!("{} 后面缺少内容", name))?;
         match name.as_str() {
+            "--region" => settings.region = Region::ALL.into_iter().find(|r| r.id() == value).with_context(|| format!("没有区服 {}，可选 cn、bili、tc", value))?,
             "--dir" => dir = Some(std::path::absolute(PathBuf::from(value))?),
             "--conns" => conns = value.parse().context("--conns 要一个数字")?,
             "--limit" => limit = value.parse().context("--limit 要一个数字")?,
@@ -58,13 +82,15 @@ pub fn run(args: &[String]) -> Result<()> {
             _ => bail!("不认识的选项 {}", name),
         }
     }
-    let official = Arc::new(Official::find(None)?);
-    let dir = dir.or_else(|| crate::game::known_dir(Some(&official))).context("请用 --dir 指定游戏文件夹")?;
-    let api = Api::new(official, settings.device)?;
+    let own = settings.own();
+    let official = Arc::new(Official::find(settings.region, own.official_dir.as_deref())?);
+    let dir = dir.or(own.game_dir).or_else(|| crate::game::known_dir(&official)).context("请用 --dir 指定游戏文件夹")?;
+    let api = Api::new(official, settings.device.clone())?;
     let rt = tokio::runtime::Runtime::new()?;
     rt.block_on(async {
         let versions = api.versions().await?;
         let Some(kind) = kind else {
+            println!("区服        {}", settings.region.name());
             println!("官方启动器  {}  {}", api.official.version(), api.official.base.display());
             println!("游戏文件夹  {}", dir.display());
             let state = match crate::game::installed(&dir) {

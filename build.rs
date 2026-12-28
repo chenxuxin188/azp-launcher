@@ -29,18 +29,8 @@ fn main() {
         .status()
         .expect("Windows SDK resource compiler (rc.exe) required");
     assert!(status.success(), "failed to compile {}", script.display());
-    println!("cargo:rustc-link-arg-bin=promilia={}", res.display());
+    println!("cargo:rustc-link-arg-bin=azp={}", res.display());
 
-    // Media Foundation plays the video wallpaper and nothing else, and the
-    // N and KN editions of Windows come without it: an exe that names its
-    // DLLs among those to load at start is refused there by Windows before
-    // a line of it has run. They are loaded when first called instead
-    // (`delayimp.lib` holds the code that does it), and `video` asks
-    // whether they are there before it calls.
-    for dll in ["mfplat.dll", "mfreadwrite.dll"] {
-        println!("cargo:rustc-link-arg-bin=promilia=/DELAYLOAD:{}", dll);
-    }
-    println!("cargo:rustc-link-arg-bin=promilia=delayimp.lib");
 }
 
 /// The resource script: the icon, and the version as Windows keeps it.
@@ -49,7 +39,7 @@ fn main() {
 /// (`src/tray.rs`). The version is there twice, as Windows wants it: four
 /// numbers, which have no room for `-beta` (the flag for a pre-release
 /// stands in for it), and the text, which is the version as the launcher
-/// itself gives it. A loose promilia.exe (in Downloads, attached to a report)
+/// itself gives it. A loose azp.exe (in Downloads, attached to a report)
 /// then says what it is; without this only an installed one does, through
 /// its entry in the list of installed apps.
 fn resources() -> String {
@@ -76,12 +66,12 @@ BEGIN
     BEGIN
         BLOCK "040904B0"
         BEGIN
-            VALUE "FileDescription", "Promilia Launcher"
-            VALUE "ProductName", "Promilia Launcher"
+            VALUE "FileDescription", "AZP Launcher"
+            VALUE "ProductName", "AZP Launcher"
             VALUE "FileVersion", "{version}"
             VALUE "ProductVersion", "{version}"
-            VALUE "InternalName", "promilia"
-            VALUE "OriginalFilename", "promilia.exe"
+            VALUE "InternalName", "azp"
+            VALUE "OriginalFilename", "azp.exe"
         END
     END
     BLOCK "VarFileInfo"

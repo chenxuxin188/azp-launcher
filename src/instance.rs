@@ -22,11 +22,6 @@ pub const MSG_SHOW: u32 = 0x8000 + 2;
 pub const SHOWN: isize = 1;
 /// Posted to the tray window: stop downloads cleanly and exit.
 pub const MSG_QUIT: u32 = 0x8000 + 3;
-/// With `MSG_QUIT`, as its first parameter: the launcher is asked to go by
-/// one that starts in its place in a moment (it has a newer exe to put
-/// there first), and leaves its downloads for that one to go on with. See
-/// `handover`. A launcher from before this was known quits all the same.
-pub const HANDING_OVER: usize = 1;
 pub const TRAY_CLASS: &str = "Promilia.Tray";
 
 /// Tells apart launchers that use different data folders (FNV-1a of the path).
@@ -195,7 +190,7 @@ mod imp {
         }
     }
 
-    /// Stop being the running launcher, so that the copy this process is about
+    /// Stop being the running launcher, so that the one this process is about
     /// to start can take over before this process has exited.
     pub fn release() {
         let h = MUTEX.swap(0, Ordering::Relaxed);
@@ -222,10 +217,10 @@ mod imp {
     /// Post `msg` to the running launcher: whether it is on its way.
     /// `None`: Windows does not let it through, now or later. That launcher
     /// runs as administrator and is from before `let_through`.
-    fn post(msg: u32, wparam: usize) -> Option<bool> {
+    fn post(msg: u32) -> Option<bool> {
         let Some(hwnd) = tray_window() else { return Some(false) };
         unsafe {
-            let posted = PostMessageW(hwnd, msg, wparam, 0) != 0;
+            let posted = PostMessageW(hwnd, msg, 0, 0) != 0;
             (posted || GetLastError() != ERROR_ACCESS_DENIED).then_some(posted)
         }
     }
@@ -269,9 +264,8 @@ mod imp {
     }
 
     /// Ask a running launcher to exit and wait until it has. True if none is
-    /// running afterwards. `successor`: a launcher is started in its place
-    /// right after, which is to go on with its downloads.
-    pub fn quit_running(timeout: Duration, successor: bool) -> bool {
+    /// running afterwards.
+    pub fn quit_running(timeout: Duration) -> bool {
         let deadline = std::time::Instant::now() + timeout;
         let mut asked = false;
         loop {
@@ -279,7 +273,7 @@ mod imp {
                 return true;
             }
             if !asked {
-                match post(MSG_QUIT, if successor { HANDING_OVER } else { 0 }) {
+                match post(MSG_QUIT) {
                     Some(posted) => asked = posted,
                     // It will not go, however long it is waited for.
                     None => return false,
@@ -300,17 +294,17 @@ mod imp {
     pub fn acquire() -> bool {
         true
     }
-    pub fn release() {}
     pub fn show_or_take_over(_timeout: Duration) -> bool {
         follow(|| Asked::Absent, acquire, || {}, 1)
     }
+    pub fn release() {}
     pub fn is_running() -> bool {
         false
     }
     pub fn trouble() -> Option<String> {
         None
     }
-    pub fn quit_running(_timeout: Duration, _successor: bool) -> bool {
+    pub fn quit_running(_timeout: Duration) -> bool {
         true
     }
 }

@@ -14,8 +14,8 @@ mod imp {
     use crate::util::wide;
     use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_MORE_DATA, ERROR_SUCCESS};
     use windows_sys::Win32::System::Registry::{
-        RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
-        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
+        RegCloseKey, RegCreateKeyExW, RegDeleteKeyW, RegDeleteValueW, RegEnumKeyExW, RegOpenKeyExW, RegQueryValueExW, RegSetValueExW, HKEY,
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, KEY_ENUMERATE_SUB_KEYS, KEY_QUERY_VALUE, KEY_SET_VALUE, REG_OPTION_NON_VOLATILE,
     };
 
     pub struct Key(HKEY);
@@ -133,6 +133,24 @@ mod imp {
         }
     }
 
+    /// The keys in `subkey` of the whole PC or of this user.
+    pub fn names(machine: bool, subkey: &str) -> Vec<String> {
+        let mut h: HKEY = std::ptr::null_mut();
+        let root = if machine { HKEY_LOCAL_MACHINE } else { HKEY_CURRENT_USER };
+        if unsafe { RegOpenKeyExW(root, wide(subkey).as_ptr(), 0, KEY_ENUMERATE_SUB_KEYS, &mut h) } != ERROR_SUCCESS {
+            return Vec::new();
+        }
+        let key = Key(h);
+        let next = |n: u32| {
+            // The longest name a key can have, and the zero after it.
+            let (mut name, mut len) = ([0u16; 256], 256u32);
+            let none = std::ptr::null_mut();
+            let rc = unsafe { RegEnumKeyExW(key.0, n, name.as_mut_ptr(), &mut len, std::ptr::null(), none, std::ptr::null_mut(), std::ptr::null_mut()) };
+            (rc == ERROR_SUCCESS).then(|| String::from_utf16_lossy(&name[..len as usize]))
+        };
+        (0..).map_while(next).collect()
+    }
+
     /// Remove a key below HKCU with its values (it must hold no keys of its
     /// own). Nothing to do, and no error, where there is none.
     pub fn delete(subkey: &str) -> io::Result<()> {
@@ -181,7 +199,7 @@ mod imp {
     }
 }
 
-pub use imp::{delete, Key};
+pub use imp::{delete, names, Key};
 
 impl Key {
     /// A text value, without the zero that ends it in the registry.

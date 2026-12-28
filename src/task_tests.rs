@@ -89,3 +89,22 @@ fn only_right_files_are_taken_over_from_a_preload() {
     assert_eq!(std::fs::read(dir.0.join("sub\\a")).unwrap(), b"new a");
     assert_eq!(std::fs::read(dir.0.join("b")).unwrap(), b"old b");
 }
+
+#[test]
+fn an_update_ends_with_the_new_version_noted_and_the_old_one_gone() {
+    let dir = Dir::new("finish");
+    for f in ["AzurPromilia.exe", "Data\\old.bin", "_index\\1.0", "_index\\2.0", "_pre_download\\2.0\\left.bin", "_index\\promilia-preloaded-2.0.txt", "_index\\promilia-verified.txt"] {
+        dir.put(f, b"1");
+    }
+    let version = |v: &str| Version { version: v.into(), version_name: v.into() };
+    game::set_installed(&dir.0, &version("1.0")).unwrap();
+    assert!(preloaded(&dir.0, "2.0"));
+    let old = Index { files: vec![entry("AzurPromilia.exe", b"0"), entry("Data\\old.bin", b"1")], dirs: vec!["Data".into()] };
+    let new = Index { files: vec![entry("AzurPromilia.exe", b"1")], dirs: vec!["Empty".into()] };
+    finish(&dir.0, Some(&old), &new, game::installed(&dir.0).as_ref(), &version("2.0")).unwrap();
+    assert_eq!(game::installed(&dir.0), Some(version("2.0")));
+    assert!(dir.has("AzurPromilia.exe") && dir.has("Empty") && dir.has("_index\\2.0") && dir.has("_index\\promilia-verified.txt"));
+    assert!(!dir.has("Data") && !dir.has("_index\\1.0") && !dir.has("_pre_download") && !preloaded(&dir.0, "2.0"));
+    // As the official launcher writes it.
+    assert_eq!(std::fs::read_to_string(dir.0.join("_index\\version")).unwrap(), r#"{"version":"2.0","versionName":"2.0"}"#);
+}

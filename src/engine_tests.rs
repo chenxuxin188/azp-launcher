@@ -123,7 +123,7 @@ impl Drop for Case {
 }
 
 async fn go(case: &Case, server: &Server, progress: &Arc<Progress>, cancel: CancellationToken) -> Result<Outcome> {
-    run(case.jobs.clone(), &[server.base.clone()], 8, Default::default(), progress.clone(), cancel, |_| {}).await
+    run(case.jobs.clone(), std::slice::from_ref(&server.base), 8, Default::default(), progress.clone(), cancel, |_| {}).await
 }
 
 const MB: usize = 1 << 20;
@@ -183,7 +183,7 @@ async fn a_stopped_download_goes_on_with_the_pieces_it_has() {
         tokio::time::sleep(Duration::from_millis(1500)).await;
         stop.cancel();
     });
-    let first = run(case.jobs.clone(), &[server.base.clone()], 2, limit, progress, cancel, |_| {}).await.unwrap();
+    let first = run(case.jobs.clone(), std::slice::from_ref(&server.base), 2, limit, progress, cancel, |_| {}).await.unwrap();
     assert_eq!(first, Outcome::Stopped);
     let kept = left_over(&case.jobs[0]).len();
     assert!((1..10).contains(&kept), "{} pieces kept", kept);
@@ -214,12 +214,12 @@ fn a_fast_address_is_preferred_and_one_that_fails_rests() {
         Arc::new(e)
     };
     let edges = [edge(100.0), edge(10.0)];
-    let picks = |edges: &[Arc<Edge>]| (0..400u64).filter(|n| *choose(edges, None, n * 7919 | 1 << 60).speed.lock() == 100.0).count();
+    let picks = |edges: &[Arc<Edge>]| (0..400u64).filter(|n| *choose(edges, None, (n * 7919) | (1 << 60)).speed.lock() == 100.0).count();
     assert!(picks(&edges) > 250);
     // One that keeps up is stayed with; one that does not is left.
     let near = [edge(100.0), edge(70.0), edge(10.0)];
     assert!(Arc::ptr_eq(&choose(&near, Some(&near[1]), 1 << 60), &near[1]));
-    assert!((0..50u64).any(|n| !Arc::ptr_eq(&choose(&near, Some(&near[2]), n * 7919 | 1 << 60), &near[2])));
+    assert!((0..50u64).any(|n| !Arc::ptr_eq(&choose(&near, Some(&near[2]), (n * 7919) | (1 << 60)), &near[2])));
     edges[0].failed();
     assert_eq!(picks(&edges), 0);
 }

@@ -1,6 +1,6 @@
 [package]
-name = "promilia-launcher"
-version = "0.1.0-beta"
+name = "azp-launcher"
+version = "0.3.0-beta"
 edition = "2021"
 # The compiler the workflows build with (their RUSTUP_TOOLCHAIN); an older one
 # is told so by cargo before it stumbles on something it does not know.
@@ -9,7 +9,7 @@ description = "A native Rust launcher for Azur Promilia with a many-connection d
 license = "MIT"
 
 [[bin]]
-name = "promilia"
+name = "azp"
 path = "src/main.rs"
 
 [dependencies]
@@ -42,8 +42,13 @@ md-5 = "0.10"
 # Misc
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
+# Checks the signature on the update list and the checksum of an update. Already
+# part of the TLS stack, so no more code for it.
+ring = "0.17"
 anyhow = "1"
 parking_lot = "0.12"
+# The system font is read through this, so that only the parts in use count.
+memmap2 = "0.9"
 dirs = "6"
 
 [target.'cfg(windows)'.dependencies]
@@ -54,6 +59,8 @@ windows = { version = "0.61", features = [
     "Win32_Graphics_Dxgi",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Foundation",
+    "Win32_System_Com",
+    "Win32_UI_Shell",
 ] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
